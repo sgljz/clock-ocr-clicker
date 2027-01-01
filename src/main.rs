@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod autolearn;
 mod calibration;
 mod clock_ocr;
 mod config;

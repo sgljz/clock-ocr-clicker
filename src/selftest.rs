@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use crate::autolearn::AutoLearner;
 use crate::calibration::{estimate_offset, FlipSample};
 use crate::clock_ocr::{self, ClockTemplates};
 use crate::hrclock;
@@ -40,6 +41,7 @@ pub fn run() -> i32 {
     test_clock(&mut r);
     test_ocr(&mut r);
     test_calibration(&mut r);
+    test_auto_learn(&mut r);
     r.line(if r.fails == 0 { "SELFTEST: ALL PASS" } else { "SELFTEST: FAIL" });
     let exe_dir = std::env::current_exe()
         .ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -128,4 +130,58 @@ fn test_calibration(r: &mut Report) {
         FlipSample { local_sec: 12.0, game_sec: 101 },
     ];
     r.check(estimate_offset(&bad).is_err(), "断档样本被丢弃，不被误判为翻转");
+}
+
+/// 自动学习（免读数自标定）：用逐秒推进的合成时钟帧流验证 0-9 标签与分钟进位锚点。
+fn test_auto_learn(r: &mut Report) {
+    r.line("[4] 自动学习（合成时钟帧流：秒循环 + 分钟进位自动标定 0-9）");
+    let mut learner = AutoLearner::new();
+    let start = 12.0 * 3600.0 + 34.0 * 60.0 + 56.0;
+    let mut frames = 0usize;
+    for i in 0..=64u32 {
+        let t = start + i as f64 * 0.25;
+        let total = t as i64;
+        let text = format!(
+            "{:02}:{:02}:{:02}",
+            (total / 3600) % 24,
+            (total / 60) % 60,
+            total % 60
+        );
+        let img = draw_clock(&text, 170, 40);
+        let masks = match clock_ocr::digit_masks(&img, 170, 40) {
+            Ok(m) => m,
+            Err(e) => {
+                r.check(false, &format!("合成帧 {} 切字失败：{}", text, e));
+                return;
+            }
+        };
+        frames += 1;
+        learner.push(t, &masks);
+        if learner.is_done() {
+            break;
+        }
+    }
+    r.line(&format!("  帧流从 12:34:56 起走 {} 帧（0.25s/帧），{}",
+        frames, if learner.is_done() { "已自行完成标注" } else { "未完成" }));
+    match learner.take_result() {
+        Some(tpl) => {
+            r.check(tpl.count() == 10, &format!("自动学习得到 0-9 模板（{}/10）", tpl.count()));
+            let mut ok_all = true;
+            for t in ["19:30:00", "00:00:00", "08:07:06", "12:34:56", "23:59:59"] {
+                let b = draw_clock(t, 170, 40);
+                let res = clock_ocr::decode(&b, 170, 40, &tpl);
+                let got = if res.ok {
+                    format!("{}:{}:{}", &res.digits[0..2], &res.digits[2..4], &res.digits[4..6])
+                } else {
+                    format!("ERR {}", res.error)
+                };
+                if !res.ok || got != t {
+                    ok_all = false;
+                    r.line(&format!("  自动模板识别 {} 失败 → {}", t, got));
+                }
+            }
+            r.check(ok_all, "自动学习得到的模板可正确识别 5 组时间");
+        }
+        None => r.check(false, "自动学习未在 15 秒合成帧流内完成"),
+    }
 }

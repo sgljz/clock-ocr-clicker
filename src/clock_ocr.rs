@@ -5,7 +5,7 @@ pub const NORM_W: usize = 16;
 pub const NORM_H: usize = 24;
 pub const MASK_LEN: usize = NORM_W * NORM_H;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ClockTemplates {
     pub masks: [Option<Vec<u8>>; 10],
 }
@@ -199,6 +199,11 @@ fn similarity(a: &[u8], b: &[u8]) -> i32 {
         }
     }
     same
+}
+
+/// 提取一帧中 6 位数字的归一化掩码（时十/时个/分十/分个/秒十/秒个）；供自动学习使用。
+pub fn digit_masks(bgra: &[u8], w: i32, h: i32) -> Result<Vec<Vec<u8>>, String> {
+    extract_digit_masks(bgra, w, h)
 }
 
 fn extract_digit_masks(bgra: &[u8], w: i32, h: i32) -> Result<Vec<Vec<u8>>, String> {

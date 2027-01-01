@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::autolearn::{self, AutoLearnOutcome};
 use crate::calibration;
 use crate::clock_ocr::{self, ClockTemplates};
 use crate::config::AppConfig;
@@ -26,12 +27,15 @@ enum UiMsg {
     Log(String),
     CalibrationDone { ok: bool, offset: f64, flips: i32, err: String },
     ArmingDone { completed: bool, timing_ms: f64, count: i32, x: i32, y: i32, target: String },
+    AutoLearnProgress { clusters: usize, labeled: usize, anchored: bool },
+    AutoLearnDone { ok: bool, canceled: bool, err: String, elapsed_s: u32, tpl: Option<ClockTemplates> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Btn {
     Select,
     Learn,
+    Auto,
     Calibrate,
     Grab,
     Start,
@@ -114,6 +118,7 @@ struct Layout {
     note: RECT,
     btn_select: RECT,
     btn_learn: RECT,
+    btn_auto: RECT,
     btn_cal: RECT,
     btn_grab: RECT,
     grab_hint: RECT,
@@ -163,11 +168,12 @@ impl Layout {
             interval_label: in2(158, 56, 100, 22),
             click_hint: in2(330, 57, 350, 20),
             note: in2(14, 90, 664, 20),
-            btn_select: r(24, 326, 150, 34),
-            btn_learn: r(182, 326, 100, 34),
-            btn_cal: r(290, 326, 110, 34),
-            btn_grab: r(408, 326, 146, 34),
-            grab_hint: r(562, 333, 140, 20),
+            btn_select: r(24, 326, 132, 34),
+            btn_learn: r(162, 326, 86, 34),
+            btn_auto: r(254, 326, 96, 34),
+            btn_cal: r(356, 326, 102, 34),
+            btn_grab: r(464, 326, 118, 34),
+            grab_hint: r(588, 333, 128, 20),
             lbl_clock_rect: r(24, 372, 350, 20),
             lbl_template: r(380, 372, 336, 20),
             lbl_click_point: r(24, 394, 692, 20),
@@ -296,6 +302,9 @@ struct MainForm {
     game_offset: Option<f64>,
     running: bool,
     calibrating: bool,
+    autolearning: bool,
+    learn_status: String,
+    learn_cancel: Arc<AtomicBool>,
     grab_deadline: Option<Instant>,
     target_sec: f64,
     running_flag: Arc<AtomicBool>,
@@ -328,7 +337,10 @@ impl MainForm {
             updating_edits: false,
             hover: None, pressed: None,
             game_offset: None,
-            running: false, calibrating: false, grab_deadline: None,
+            running: false, calibrating: false, autolearning: false,
+            learn_status: String::new(),
+            learn_cancel: Arc::new(AtomicBool::new(true)),
+            grab_deadline: None,
             target_sec: 0.0,
             running_flag: Arc::new(AtomicBool::new(false)),
             tx, rx,
@@ -342,8 +354,8 @@ impl MainForm {
             cached_game: String::new(),
             cached_countdown: String::new(),
         };
-        form.log("就绪。步骤：① 框选时钟区域 → 学习数字 → ② 校准时钟 → ③ 抓取确定键（5 秒倒计时） → ④ 开始待命。");
-        form.log("提示：时钟区域框在游戏内“时:分:秒”数字的位置；校准/待命期间游戏时钟画面必须可见。");
+        form.log("就绪。步骤：① 框选时钟区域 → 自动学习（或 学习数字） → ② 校准时钟 → ③ 抓取确定键（5 秒倒计时） → ④ 开始待命。");
+        form.log("提示：时钟区域框在游戏内“时:分:秒”数字的位置；自动学习/校准/待命期间游戏时钟画面必须可见。");
         form.refresh_labels();
         form
     }
@@ -386,6 +398,37 @@ impl MainForm {
                     }
                     self.refresh_labels();
                     self.update_button_states();
+                }
+                UiMsg::AutoLearnProgress { clusters, labeled, anchored } => {
+                    if self.autolearning {
+                        self.learn_status = if anchored {
+                            format!("正在自动学习：已标注 {}/10 位，请保持游戏时钟画面可见…", labeled.min(10))
+                        } else {
+                            format!("正在自动学习：已识别 {}/10 类字形，等待分钟进位锚点…", clusters.min(10))
+                        };
+                    }
+                }
+                UiMsg::AutoLearnDone { ok, canceled, err, elapsed_s, tpl } => {
+                    self.autolearning = false;
+                    self.learn_status.clear();
+                    if ok {
+                        if let Some(t) = tpl {
+                            self.tpl = t;
+                            self.save_config();
+                            self.log(&format!("自动学习完成：数字模板 {}/10（用时约 {} 秒），已写入配置。",
+                                self.tpl.count(), elapsed_s));
+                        }
+                    } else if canceled {
+                        self.log("自动学习已取消。");
+                    } else {
+                        self.log(&format!("自动学习失败：{}", err));
+                        self.warn(&format!(
+                            "自动学习失败：\n{}\n\n请保持游戏时钟画面清晰可见后重试，或点击“学习数字”手动学习模板。",
+                            err));
+                    }
+                    self.refresh_labels();
+                    self.update_button_states();
+                    self.invalidate_card1();
                 }
                 UiMsg::ArmingDone { completed, timing_ms, count, x, y, target } => {
                     self.running = false;
@@ -500,10 +543,12 @@ impl MainForm {
     }
 
     fn button_enabled(&self, b: Btn) -> bool {
-        if b == Btn::Stop {
-            return self.running;
+        match b {
+            Btn::Stop => self.running || self.autolearning,
+            Btn::Auto => self.autolearning
+                || (!self.running && !self.calibrating && self.grab_deadline.is_none()),
+            _ => !self.running && !self.calibrating && !self.autolearning && self.grab_deadline.is_none(),
         }
-        !self.running && !self.calibrating && self.grab_deadline.is_none()
     }
 
     fn button_rect(&self, b: Btn) -> RECT {
@@ -511,6 +556,7 @@ impl MainForm {
         match b {
             Btn::Select => l.btn_select,
             Btn::Learn => l.btn_learn,
+            Btn::Auto => l.btn_auto,
             Btn::Calibrate => l.btn_cal,
             Btn::Grab => l.btn_grab,
             Btn::Start => l.btn_start,
@@ -519,7 +565,7 @@ impl MainForm {
     }
 
     fn button_at(&self, x: i32, y: i32) -> Option<Btn> {
-        for b in [Btn::Select, Btn::Learn, Btn::Calibrate, Btn::Grab, Btn::Start, Btn::Stop] {
+        for b in [Btn::Select, Btn::Learn, Btn::Auto, Btn::Calibrate, Btn::Grab, Btn::Start, Btn::Stop] {
             if point_in(&self.button_rect(b), x, y) {
                 return Some(b);
             }
@@ -531,11 +577,13 @@ impl MainForm {
         let l = &self.layout;
         self.invalidate(&l.btn_select);
         self.invalidate(&l.btn_learn);
+        self.invalidate(&l.btn_auto);
         self.invalidate(&l.btn_cal);
         self.invalidate(&l.btn_grab);
         self.invalidate(&l.btn_start);
         self.invalidate(&l.btn_stop);
-        let idle = !self.running && !self.calibrating && self.grab_deadline.is_none();
+        let idle = !self.running && !self.calibrating && !self.autolearning
+            && self.grab_deadline.is_none();
         self.set_edits_enabled(idle);
     }
 
@@ -629,6 +677,7 @@ impl MainForm {
         match b {
             Btn::Select => self.on_select_clock(),
             Btn::Learn => self.on_learn(),
+            Btn::Auto => self.on_auto_learn(),
             Btn::Calibrate => self.on_calibrate(),
             Btn::Grab => self.on_grab_click(),
             Btn::Start => self.on_start(),
@@ -637,7 +686,7 @@ impl MainForm {
     }
 
     fn on_select_clock(&mut self) {
-        if self.running || self.calibrating {
+        if self.running || self.calibrating || self.autolearning {
             return;
         }
         unsafe { ShowWindow(self.hwnd, SW_HIDE); }
@@ -663,10 +712,64 @@ impl MainForm {
     }
 
     fn on_learn(&mut self) {
-        if self.running || self.calibrating {
+        if self.running || self.calibrating || self.autolearning {
             return;
         }
         let _ = self.show_learn_dialog();
+    }
+
+    fn on_auto_learn(&mut self) {
+        if self.autolearning {
+            // 再点一次 = 取消
+            self.learn_cancel.store(false, Ordering::Relaxed);
+            self.log("正在取消自动学习…");
+            return;
+        }
+        if self.running || self.calibrating || self.grab_deadline.is_some() {
+            return;
+        }
+        if !self.cfg.has_clock_rect() {
+            self.warn("请先点击“① 框选时钟区域”，框住游戏内的时钟（时:分:秒）。");
+            return;
+        }
+        self.autolearning = true;
+        self.learn_status = "正在自动学习：准备采样…".to_string();
+        self.learn_cancel.store(true, Ordering::Relaxed);
+        self.update_button_states();
+        self.log("开始自动学习：连续采样时钟区域，自动标注 0-9 数字（约 10–70 秒，期间请保持游戏时钟画面可见、不要遮挡）…");
+        self.invalidate_card1();
+        let rect = self.cfg.clock_rect;
+        let cancel = Arc::clone(&self.learn_cancel);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                autolearn::run(rect, autolearn::DEFAULT_TIME_LIMIT_MS, &cancel, |p| {
+                    let _ = tx.send(UiMsg::AutoLearnProgress {
+                        clusters: p.clusters,
+                        labeled: p.labeled,
+                        anchored: p.anchored,
+                    });
+                })
+            }));
+            let msg = match res {
+                Ok(AutoLearnOutcome::Done { tpl, elapsed_ms }) => UiMsg::AutoLearnDone {
+                    ok: true, canceled: false, err: String::new(),
+                    elapsed_s: ((elapsed_ms as f64) / 1000.0).round() as u32,
+                    tpl: Some(tpl),
+                },
+                Ok(AutoLearnOutcome::Canceled) => UiMsg::AutoLearnDone {
+                    ok: false, canceled: true, err: String::new(), elapsed_s: 0, tpl: None,
+                },
+                Ok(AutoLearnOutcome::Failed(e)) => UiMsg::AutoLearnDone {
+                    ok: false, canceled: false, err: e, elapsed_s: 0, tpl: None,
+                },
+                Err(_) => UiMsg::AutoLearnDone {
+                    ok: false, canceled: false, err: "自动学习线程异常".to_string(),
+                    elapsed_s: 0, tpl: None,
+                },
+            };
+            let _ = tx.send(msg);
+        });
     }
 
     fn show_learn_dialog(&mut self) -> bool {
@@ -696,7 +799,7 @@ impl MainForm {
     }
 
     fn on_calibrate(&mut self) {
-        if self.running || self.calibrating {
+        if self.running || self.calibrating || self.autolearning {
             return;
         }
         if !self.cfg.has_clock_rect() {
@@ -704,7 +807,7 @@ impl MainForm {
             return;
         }
         if self.tpl.count() == 0 {
-            self.warn("还没有数字模板：先在时钟画面清晰显示时点击“学习数字”。");
+            self.warn("还没有数字模板：请先点“自动学习”（或“学习数字”）学习模板。");
             if !self.show_learn_dialog() {
                 return;
             }
@@ -730,7 +833,7 @@ impl MainForm {
     }
 
     fn on_grab_click(&mut self) {
-        if self.running || self.calibrating || self.grab_deadline.is_some() {
+        if self.running || self.calibrating || self.autolearning || self.grab_deadline.is_some() {
             return;
         }
         self.grab_deadline = Some(Instant::now() + Duration::from_secs(5));
@@ -753,7 +856,7 @@ impl MainForm {
     }
 
     fn on_start(&mut self) {
-        if self.running || self.calibrating {
+        if self.running || self.calibrating || self.autolearning {
             return;
         }
         if !self.cfg.has_clock_rect() {
@@ -765,7 +868,7 @@ impl MainForm {
             return;
         }
         if self.tpl.count() == 0 {
-            self.warn("还没有数字模板：请先点“学习数字”，再点“② 校准时钟”。");
+            self.warn("还没有数字模板：请先点“自动学习”（或“学习数字”），再点“② 校准时钟”。");
             return;
         }
         let Some(offset) = self.game_offset else {
@@ -823,6 +926,10 @@ impl MainForm {
     }
 
     fn on_stop(&mut self) {
+        if self.autolearning {
+            self.learn_cancel.store(false, Ordering::Relaxed);
+            self.log("收到停止请求，正在取消自动学习…");
+        }
         if self.running {
             self.running_flag.store(false, Ordering::Relaxed);
             self.log("收到停止请求，等待待命线程退出…");
@@ -850,6 +957,12 @@ impl MainForm {
         let countdown_text = if let Some(deadline) = self.grab_deadline {
             let rem = (deadline - Instant::now()).as_secs_f64().max(0.0);
             format!("抓取确定键：{:.1} 秒后记录鼠标位置…", rem)
+        } else if self.autolearning {
+            if self.learn_status.is_empty() {
+                "正在自动学习：准备采样…".to_string()
+            } else {
+                self.learn_status.clone()
+            }
         } else if self.calibrating {
             "正在校准时钟（约 4.5 秒，保持游戏画面可见）…".to_string()
         } else if self.running {
@@ -899,6 +1012,13 @@ impl MainForm {
             let (countdown_color, countdown) = if let Some(deadline) = self.grab_deadline {
                 let rem = (deadline - Instant::now()).as_secs_f64().max(0.0);
                 (rgb(255, 140, 0), format!("抓取确定键：{:.1} 秒后记录鼠标位置…", rem))
+            } else if self.autolearning {
+                let t = if self.learn_status.is_empty() {
+                    "正在自动学习：准备采样…".to_string()
+                } else {
+                    self.learn_status.clone()
+                };
+                (rgb(255, 140, 0), t)
             } else if self.calibrating {
                 (rgb(255, 140, 0), "正在校准时钟（约 4.5 秒，保持游戏画面可见）…".to_string())
             } else if self.running {
@@ -953,6 +1073,7 @@ impl MainForm {
             // 操作按钮
             self.button(dc, &l.btn_select, "① 框选时钟区域", Btn::Select, false);
             self.button(dc, &l.btn_learn, "学习数字", Btn::Learn, false);
+            self.button(dc, &l.btn_auto, if self.autolearning { "取消学习" } else { "自动学习" }, Btn::Auto, false);
             self.button(dc, &l.btn_cal, "② 校准时钟", Btn::Calibrate, false);
             self.button(dc, &l.btn_grab, "③ 抓取确定键", Btn::Grab, false);
             draw(dc, self.fonts.small, "点击后 5 秒倒计时抓取", &l.grab_hint, rgb(120, 126, 138), DT_LEFT);
@@ -1156,6 +1277,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM)
         }
         WM_CLOSE => {
             form.running_flag.store(false, Ordering::Relaxed);
+            form.learn_cancel.store(false, Ordering::Relaxed);
             form.save_config();
             unsafe { KillTimer(hwnd, 1); }
             DestroyWindow(hwnd);
@@ -1309,6 +1431,25 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
             form.drain_messages();
             let enabled_after_arm = IsWindowEnabled(ed0) != FALSE && !form.running;
             let state_ok = disabled_during && enabled_after_cal && disabled_running && enabled_after_arm;
+            // 回归：自动学习期间输入框禁用、「自动学习/停止」可用、可显示进度，结束后恢复
+            let ac = &form.layout.btn_auto;
+            let auto_hit = form.button_at(ac.left + ac.width() / 2, ac.top + ac.height() / 2) == Some(Btn::Auto);
+            form.autolearning = true;
+            form.update_button_states();
+            let auto_inputs_disabled = IsWindowEnabled(ed0) == FALSE;
+            let auto_buttons_ok = form.button_enabled(Btn::Stop) && form.button_enabled(Btn::Auto)
+                && !form.button_enabled(Btn::Calibrate) && !form.button_enabled(Btn::Learn);
+            let _ = form.tx.send(UiMsg::AutoLearnProgress { clusters: 8, labeled: 0, anchored: false });
+            form.drain_messages();
+            let auto_progress_shown = form.learn_status.contains("8/10");
+            let _ = form.tx.send(UiMsg::AutoLearnDone {
+                ok: false, canceled: true, err: String::new(), elapsed_s: 0, tpl: None,
+            });
+            form.drain_messages();
+            let auto_restored = IsWindowEnabled(ed0) != FALSE && !form.autolearning
+                && form.learn_status.is_empty();
+            let auto_ok = auto_hit && auto_inputs_disabled && auto_buttons_ok
+                && auto_progress_shown && auto_restored;
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
             let clip_ok = style & WS_CLIPCHILDREN != 0;
             form.refresh_labels();
@@ -1329,10 +1470,9 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
             preview.cached_offset = "时钟偏差：游戏时钟比本机快 137 ms".to_string();
             preview.cached_ocr_status = "时钟识别：模板 10/10，已校准".to_string();
             preview.logs = vec![
-                "[19:29:50] 就绪。步骤：① 框选时钟区域 → 学习数字 → ② 校准时钟 → ③ 抓取确定键（5 秒倒计时） → ④ 开始待命。".to_string(),
-                "[19:29:50] 提示：时钟区域框在游戏内“时:分:秒”数字的位置；校准/待命期间游戏时钟画面必须可见。".to_string(),
-                "[19:29:52] 已框选时钟区域：x=120, y=80, 170×40。请点击“学习数字”确认能正确切分。".to_string(),
-                "[19:29:55] 数字模板：10/10（已记录 6 个数字位，回读校验通过（23:59:58））".to_string(),
+                "[19:29:50] 提示：时钟区域框在游戏内“时:分:秒”数字的位置；自动学习/校准/待命期间游戏时钟画面必须可见。".to_string(),
+                "[19:29:52] 已框选时钟区域：x=120, y=80, 170×40。".to_string(),
+                "[19:29:55] 自动学习完成：数字模板 10/10（用时约 23 秒），已写入配置。".to_string(),
                 "[19:29:58] 校准完成：捕捉 4 次秒翻转，游戏时钟比本机快 137 ms".to_string(),
                 "[19:29:59] 已记录确定键坐标：(802, 604)（按钮 5 秒倒计时抓取）".to_string(),
             ];
@@ -1352,20 +1492,22 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
                 .ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
                 .unwrap_or_else(|| PathBuf::from("."));
             let line = if ok && learn_ok {
-                format!("SMOKE OK DPI={} INPUT={} CLIP={} STATE={}\r\n", sys_dpi,
-                    if input_ok { "OK" } else { "FAIL" },
-                    if clip_ok { "OK" } else { "FAIL" },
-                    if state_ok { "OK" } else { "FAIL" })
-            } else {
-                format!("SMOKE FAIL DPI={} INPUT={} CLIP={} STATE={} LEARN={}\r\n", sys_dpi,
+                format!("SMOKE OK DPI={} INPUT={} CLIP={} STATE={} AUTO={}\r\n", sys_dpi,
                     if input_ok { "OK" } else { "FAIL" },
                     if clip_ok { "OK" } else { "FAIL" },
                     if state_ok { "OK" } else { "FAIL" },
+                    if auto_ok { "OK" } else { "FAIL" })
+            } else {
+                format!("SMOKE FAIL DPI={} INPUT={} CLIP={} STATE={} AUTO={} LEARN={}\r\n", sys_dpi,
+                    if input_ok { "OK" } else { "FAIL" },
+                    if clip_ok { "OK" } else { "FAIL" },
+                    if state_ok { "OK" } else { "FAIL" },
+                    if auto_ok { "OK" } else { "FAIL" },
                     if learn_ok { "OK" } else { "FAIL" })
             };
             let _ = fs::write(exe_dir.join("smoke.log"), line);
             DestroyWindow(hwnd);
-            return if ok && learn_ok && input_ok && clip_ok && state_ok { 0 } else { 1 };
+            return if ok && learn_ok && input_ok && clip_ok && state_ok && auto_ok { 0 } else { 1 };
         }
 
         ShowWindow(hwnd, SW_SHOW);
