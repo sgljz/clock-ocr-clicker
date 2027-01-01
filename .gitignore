@@ -1,0 +1,17 @@
+# 本机专属配置与运行时产物，不提交
+*.ini
+e2e.log
+selftest.log
+smoke.log
+smoke.png
+smoke_learn.png
+*.tmp
+/target/
+*.miora
+
+# 编译结果走 Release，不进仓库
+*.exe
+攻防自动排队-获取游戏时间自定义时间版-Rust-v*/
+
+# 本地说明，不上传 GitHub
+项目说明.md
