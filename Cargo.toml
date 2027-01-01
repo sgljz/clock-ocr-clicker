@@ -1,10 +1,10 @@
 [package]
-name = "gf_queue_helper_clock_rust"
-version = "1.1.0"
+name = "clock_ocr_clicker"
+version = "1.2.0"
 edition = "2021"
 
 [[bin]]
-name = "gf_queue_helper_clock_rust"
+name = "clock_ocr_clicker"
 path = "src/main.rs"
 
 [dependencies]

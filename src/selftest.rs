@@ -1,5 +1,5 @@
-//! 无游戏环境自检：用合成时钟位图验证 PP-OCR 时钟识别 / 翻转校准 / 高精度时基。
-//! 用法：攻防自动排队-获取游戏时间自定义时间版-Rust.exe --selftest（结果写 exe 目录 selftest.log）
+//! 离线自检：用合成时钟位图验证 PP-OCR 时钟识别 / 翻转校准 / 高精度时基。
+//! 用法：时钟识别定时点击.exe --selftest（结果写 exe 目录 selftest.log）
 
 use std::fs;
 use std::path::PathBuf;

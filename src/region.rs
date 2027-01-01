@@ -165,7 +165,7 @@ impl RegionState {
             let bar_br = CreateSolidBrush(rgb(0, 0, 0));
             FillRect(dc, &make_rect(0, 0, self.w, 36), bar_br);
             DeleteObject(bar_br);
-            draw_text(dc, "拖动鼠标框选游戏内时钟（只框时:分:秒数字部分），松开即确认；按 Esc 取消",
+            draw_text(dc, "拖动鼠标框选画面中的时钟（只框时:分:秒数字部分），松开即确认；按 Esc 取消",
                 14, 0, self.w - 28, 36, 10.0, FW_NORMAL, false, rgb(255, 255, 255), DT_LEFT | DT_VCENTER);
         }
     }
@@ -217,7 +217,7 @@ pub fn select_region() -> Result<Option<Region>, String> {
         };
         RegisterClassExW(&wc);
         INIT_PARAM.with(|c| c.set(&mut *st as *mut RegionState as *mut c_void));
-        let hwnd = CreateWindowExW(WS_EX_TOPMOST, cls.as_ptr(), wide("框选游戏时钟区域").as_ptr(),
+        let hwnd = CreateWindowExW(WS_EX_TOPMOST, cls.as_ptr(), wide("框选时钟区域").as_ptr(),
             WS_POPUP | WS_VISIBLE, vs.x, vs.y, vs.w, vs.h,
             ptr::null_mut(), ptr::null_mut(), hinst, ptr::null_mut());
         if hwnd.is_null() {

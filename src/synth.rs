@@ -1,5 +1,5 @@
 //! 合成时钟位图渲染：把每个字符独立画进等宽小格再拼接，保证同一数字在不同时间串里
-//! 像素完全一致（供 --selftest / --e2e / --smoke 的模拟时钟使用，不参与真实游戏截图流程）。
+//! 像素完全一致（供 --selftest / --e2e / --smoke 的模拟时钟使用，不参与真实屏幕截图流程）。
 
 use crate::screen::{MemBitmap, MemoryCanvas};
 use crate::win32::*;

@@ -73,7 +73,7 @@ pub fn format_sec_no_ms(sec_of_day: f64) -> String {
     format!("{:02}:{:02}:{:02}", t / 3600, (t % 3600) / 60, t % 60)
 }
 
-/// 浮点取模（结果在 [0, m) 内），对应 C# 的 v - Math.Floor(v / m) * m。
+/// 浮点取模（结果在 [0, m) 内）。
 pub fn mod_positive(v: f64, m: f64) -> f64 {
     v - (v / m).floor() * m
 }

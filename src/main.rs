@@ -20,11 +20,20 @@ use std::ptr;
 
 use crate::win32::*;
 
+const INI_NAME: &str = "ClockClicker.ini";
+const LEGACY_INI_NAME: &str = "GfQueueHelper.ini";
+
 fn ini_path() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("GfQueueHelper.exe"));
-    exe.parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("GfQueueHelper.ini")
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("时钟识别定时点击.exe"));
+    let dir = exe.parent().unwrap_or_else(|| Path::new("."));
+    let new_path = dir.join(INI_NAME);
+    if !new_path.exists() {
+        let legacy = dir.join(LEGACY_INI_NAME);
+        if legacy.exists() && fs::rename(&legacy, &new_path).is_err() {
+            return legacy;
+        }
+    }
+    new_path
 }
 
 fn main() {
@@ -41,7 +50,7 @@ fn main() {
     }
     if mode.eq_ignore_ascii_case("--smoke") {
         unsafe { AttachConsole(u32::MAX); }
-        let tmp = std::env::temp_dir().join("gfq_clock_smoke.ini");
+        let tmp = std::env::temp_dir().join("clock_clicker_smoke.ini");
         let _ = fs::remove_file(&tmp);
         std::process::exit(ui::run(tmp, true));
     }
@@ -49,7 +58,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         let mut msg = format!("{}", info);
         if let Ok(dir) = std::env::var("LOCALAPPDATA") {
-            let p = PathBuf::from(dir).join("GfQueueHelper");
+            let p = PathBuf::from(dir).join("ClockClicker");
             let _ = fs::create_dir_all(&p);
             let _ = fs::write(p.join("crash.log"), format!("{}\r\n", msg));
         }

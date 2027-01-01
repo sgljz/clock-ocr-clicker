@@ -16,7 +16,7 @@ use crate::region;
 use crate::screen::MemoryCanvas;
 use crate::win32::*;
 
-pub const APP_NAME: &str = "攻防自动排队-获取游戏时间自定义时间版-Rust";
+pub const APP_NAME: &str = "时钟识别定时点击";
 
 const NUM_COUNT: usize = 6;
 
@@ -320,8 +320,8 @@ impl MainForm {
             cached_game: String::new(),
             cached_countdown: String::new(),
         };
-        form.log("就绪。步骤：① 框选时钟区域 → ② 校准时钟 → ③ 抓取确定键（5 秒倒计时） → ④ 开始待命。");
-        form.log("提示：识别内嵌 PP-OCR 模型完成（首次校准自动加载），无需学习数字；校准/待命期间游戏时钟画面必须可见。");
+        form.log("就绪。步骤：① 框选时钟区域 → ② 校准时钟 → ③ 抓取目标位置（5 秒倒计时） → ④ 开始待命。");
+        form.log("提示：识别内嵌 PP-OCR 模型完成（首次校准自动加载），无需学习数字；校准/待命期间屏幕时钟画面必须可见。");
         form.refresh_labels();
         form
     }
@@ -355,12 +355,12 @@ impl MainForm {
                         self.game_offset = Some(offset);
                         self.ocr_ready = true;
                         let dir = if offset >= 0.0 { "快" } else { "慢" };
-                        self.log(&format!("校准完成：捕捉 {} 次秒翻转，游戏时钟比本机{} {} ms",
+                        self.log(&format!("校准完成：捕捉 {} 次秒翻转，屏幕时钟比本机{} {} ms",
                             flips, dir, fmt_seconds_ms(offset.abs())));
                     } else {
                         self.log(&format!("校准失败：{}", err));
                         self.warn(&format!(
-                            "校准失败：\n{}\n\n请确认：① 时钟区域框到了游戏内时:分:秒；② 时钟区域画面清晰、无遮挡；③ 游戏时钟此刻在走动（秒在变化）。",
+                            "校准失败：\n{}\n\n请确认：① 时钟区域框到了画面中的时:分:秒；② 时钟区域画面清晰、无遮挡；③ 时钟此刻在走动（秒在变化）。",
                             err));
                     }
                     self.refresh_labels();
@@ -522,15 +522,15 @@ impl MainForm {
             "时钟区域：未框选".to_string()
         };
         let click_point = if self.cfg.has_click_point() {
-            format!("确定键坐标：({}, {})（可重新抓取覆盖）", self.cfg.click_x, self.cfg.click_y)
+            format!("目标坐标：({}, {})（可重新抓取覆盖）", self.cfg.click_x, self.cfg.click_y)
         } else {
-            "确定键坐标：未设置 —— 点“③ 抓取确定键”，5 秒内把鼠标移到游戏【确定】按钮上保持不动".to_string()
+            "目标坐标：未设置 —— 点“③ 抓取目标位置”，5 秒内把鼠标移到目标按钮上保持不动".to_string()
         };
         let offset = match self.game_offset {
             None => "时钟偏差：未校准".to_string(),
             Some(off) => {
                 let dir = if off >= 0.0 { "快" } else { "慢" };
-                format!("时钟偏差：游戏时钟比本机{} {} ms", dir, fmt_seconds_ms(off.abs()))
+                format!("时钟偏差：屏幕时钟比本机{} {} ms", dir, fmt_seconds_ms(off.abs()))
             }
         };
         let ocr_status = if !self.cfg.has_clock_rect() {
@@ -619,7 +619,7 @@ impl MainForm {
                 if picked.w >= 6 {
                     self.cfg.clock_rect = picked;
                     self.save_config();
-                    self.log(&format!("已框选时钟区域：{}。请点击“学习数字”确认能正确切分。",
+                    self.log(&format!("已框选时钟区域：{}。可点击“② 校准时钟”开始识别校准。",
                         picked.rect_text()));
                 }
             }
@@ -639,12 +639,12 @@ impl MainForm {
             return;
         }
         if !self.cfg.has_clock_rect() {
-            self.warn("请先点击“① 框选时钟区域”，框住游戏内显示时:分:秒 的时钟。");
+            self.warn("请先点击“① 框选时钟区域”，框住画面中显示时:分:秒 的时钟。");
             return;
         }
         self.calibrating = true;
         self.update_button_states();
-        self.log("开始校准时钟（约 4.5 秒采样；首次会自动加载内嵌 PP-OCR 模型，请保持游戏时钟画面可见、不要遮挡时钟区域）…");
+        self.log("开始校准时钟（约 4.5 秒采样；首次会自动加载内嵌 PP-OCR 模型，请保持屏幕时钟画面可见、不要遮挡时钟区域）…");
         self.invalidate_card1();
         let rect = self.cfg.clock_rect;
         let tx = self.tx.clone();
@@ -666,7 +666,7 @@ impl MainForm {
             return;
         }
         self.grab_deadline = Some(Instant::now() + Duration::from_secs(5));
-        self.log("5 秒后记录鼠标位置：请把鼠标移到游戏内【确定】按钮上并保持不动。");
+        self.log("5 秒后记录鼠标位置：请把鼠标移到目标按钮上并保持不动。");
         self.update_button_states();
     }
 
@@ -680,7 +680,7 @@ impl MainForm {
         self.cfg.click_x = p.x;
         self.cfg.click_y = p.y;
         self.save_config();
-        self.log(&format!("已记录确定键坐标：({}, {})（按钮 5 秒倒计时抓取）", p.x, p.y));
+        self.log(&format!("已记录目标坐标：({}, {})（按钮 5 秒倒计时抓取）", p.x, p.y));
         self.refresh_labels();
     }
 
@@ -689,15 +689,15 @@ impl MainForm {
             return;
         }
         if !self.cfg.has_clock_rect() {
-            self.warn("请先点击“① 框选时钟区域”，框住游戏内显示时:分:秒 的时钟。");
+            self.warn("请先点击“① 框选时钟区域”，框住画面中显示时:分:秒 的时钟。");
             return;
         }
         if !self.cfg.has_click_point() {
-            self.warn("请先点击“③ 抓取确定键”：点按钮后 5 秒内把鼠标移到游戏内【确定】按钮上并保持不动，倒计时结束自动记录坐标。");
+            self.warn("请先点击“③ 抓取目标位置”：点按钮后 5 秒内把鼠标移到目标按钮上并保持不动，倒计时结束自动记录坐标。");
             return;
         }
         let Some(offset) = self.game_offset else {
-            self.warn("还没有校准时钟：请先点“② 校准时钟”（游戏画面保持可见，约 4.5 秒）。");
+            self.warn("还没有校准时钟：请先点“② 校准时钟”（画面保持可见，约 4.5 秒）。");
             return;
         };
 
@@ -711,7 +711,7 @@ impl MainForm {
         let delta = self.target_sec - g_day;
         if delta <= 0.02 {
             self.warn(&format!(
-                "今日的目标时间 {} 已过。\n当前游戏时间（推算）：{}\n请调整目标时间（时/分/秒/毫秒）后再开始。",
+                "今日的目标时间 {} 已过。\n当前屏幕时间（推算）：{}\n请调整目标时间（时/分/秒/毫秒）后再开始。",
                 self.target_text(), hrclock::format_sec_no_ms(g_day)));
             return;
         }
@@ -725,7 +725,7 @@ impl MainForm {
         let trigger_local = local + delta;
         self.running = true;
         self.update_button_states();
-        self.log(&format!("开始待命：目标 {}，当前游戏时间 {}，距触发 {:.3} 秒",
+        self.log(&format!("开始待命：目标 {}，当前屏幕时间 {}，距触发 {:.3} 秒",
             self.target_text(), hrclock::format_sec(game), delta));
         self.invalidate_card1();
 
@@ -777,9 +777,9 @@ impl MainForm {
         };
         let countdown_text = if let Some(deadline) = self.grab_deadline {
             let rem = (deadline - Instant::now()).as_secs_f64().max(0.0);
-            format!("抓取确定键：{:.1} 秒后记录鼠标位置…", rem)
+            format!("抓取目标位置：{:.1} 秒后记录鼠标位置…", rem)
         } else if self.calibrating {
-            "正在校准时钟（约 4.5 秒，保持游戏画面可见）…".to_string()
+            "正在校准时钟（约 4.5 秒，保持画面可见）…".to_string()
         } else if self.running {
             if let Some(off) = self.game_offset {
                 let remain = (self.target_sec - hrclock::mod_positive(local + off, 86400.0)).max(0.0);
@@ -810,12 +810,12 @@ impl MainForm {
 
             draw(dc, self.fonts.title, APP_NAME, &l.title, rgb(28, 34, 44), DT_LEFT);
             draw(dc, self.fonts.sub,
-                "剑网三 · 阵营攻防进图排队 · 截屏识别游戏时钟 → 到点自动点击游戏内【确定】",
+                "屏幕时钟识别（OCR）→ 到点自动点击目标位置",
                 &l.sub, rgb(110, 118, 130), DT_LEFT);
 
             // 状态卡片
             self.card(dc, &l.card1);
-            draw(dc, self.fonts.cap, "游戏服务器时间（截屏识别校准 + 推算）",
+            draw(dc, self.fonts.cap, "屏幕时钟（截屏识别校准 + 推算）",
                 &l.game_cap, rgb(120, 126, 138), DT_LEFT);
             let game_text = if self.game_offset.is_some() {
                 self.cached_game.clone()
@@ -826,9 +826,9 @@ impl MainForm {
 
             let (countdown_color, countdown) = if let Some(deadline) = self.grab_deadline {
                 let rem = (deadline - Instant::now()).as_secs_f64().max(0.0);
-                (rgb(255, 140, 0), format!("抓取确定键：{:.1} 秒后记录鼠标位置…", rem))
+                (rgb(255, 140, 0), format!("抓取目标位置：{:.1} 秒后记录鼠标位置…", rem))
             } else if self.calibrating {
-                (rgb(255, 140, 0), "正在校准时钟（约 4.5 秒，保持游戏画面可见）…".to_string())
+                (rgb(255, 140, 0), "正在校准时钟（约 4.5 秒，保持画面可见）…".to_string())
             } else if self.running {
                 match self.game_offset {
                     Some(off) => {
@@ -851,7 +851,7 @@ impl MainForm {
 
             // 参数卡片
             self.card(dc, &l.card2);
-            draw(dc, self.fonts.normal, "目标时间（游戏时钟）", &l.time_label, rgb(28, 34, 44), DT_LEFT);
+            draw(dc, self.fonts.normal, "目标时间（屏幕时钟）", &l.time_label, rgb(28, 34, 44), DT_LEFT);
             if draw_edits {
                 let vals = [
                     self.cfg.hour.to_string(),
@@ -875,13 +875,13 @@ impl MainForm {
             draw(dc, self.fonts.small, "到点后在 1 秒窗口内连点 N 次，间隔为两次点击起点的间隔",
                 &l.click_hint, rgb(120, 126, 138), DT_LEFT);
             draw(dc, self.fonts.small,
-                "目标时间按游戏服务器时间手动设置；毫秒可填 0-999（例 19:30:00.050 = 整秒后第 50 毫秒），供你调试实际开抢点。",
+                "目标时间按屏幕时钟手动设置；毫秒可填 0-999（例 19:30:00.050 = 整秒后第 50 毫秒），便于精细调整触发时刻。",
                 &l.note, rgb(120, 126, 138), DT_LEFT);
 
             // 操作按钮
             self.button(dc, &l.btn_select, "① 框选时钟区域", Btn::Select, false);
             self.button(dc, &l.btn_cal, "② 校准时钟", Btn::Calibrate, false);
-            self.button(dc, &l.btn_grab, "③ 抓取确定键", Btn::Grab, false);
+            self.button(dc, &l.btn_grab, "③ 抓取目标位置", Btn::Grab, false);
             draw(dc, self.fonts.small, "点击后 5 秒倒计时抓取", &l.grab_hint, rgb(120, 126, 138), DT_LEFT);
             self.button(dc, &l.btn_start, "④ 开始待命", Btn::Start, true);
             self.button(dc, &l.btn_stop, "停止", Btn::Stop, false);
@@ -914,7 +914,7 @@ impl MainForm {
             }
 
             draw(dc, self.fonts.small,
-                "需管理员权限运行（已自动提权）；校准与待命期间游戏时钟画面必须可见，不能被最小化或遮挡；建议窗口化 / 窗口化全屏。",
+                "需管理员权限运行（已自动提权）；校准与待命期间屏幕时钟画面必须可见，不能被最小化或遮挡。",
                 &l.footer, rgb(130, 136, 148), DT_LEFT);
         }
     }
@@ -1133,7 +1133,7 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
         form.layout = Layout::build(form.f);
         form.fonts = Fonts::new(form.f);
 
-        // 按实际 DPI 修正客户区尺寸（与 C# ClientSize = 740×630 * DPI 缩放一致）
+        // 按实际 DPI 修正客户区尺寸（740×630 * DPI 缩放）
         let mut outer2 = make_rect(0, 0, (740.0 * form.f).round() as i32, (630.0 * form.f).round() as i32);
         AdjustWindowRectEx(&mut outer2, style, FALSE, 0);
         SetWindowPos(hwnd, ptr::null_mut(), x, y, outer2.width(), outer2.height(), 0x0002 | 0x0004);
@@ -1246,7 +1246,7 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
 
             // 固定 96 DPI 基准 740×630 离屏渲染，供 README 截图与冒烟检查
             let preview_f = 1.0f32;
-            let mut preview = Box::new(MainForm::new(ptr::null_mut(), std::env::temp_dir().join("gfq_clock_preview.ini")));
+            let mut preview = Box::new(MainForm::new(ptr::null_mut(), std::env::temp_dir().join("clock_clicker_preview.ini")));
             preview.f = preview_f;
             preview.layout = Layout::build(preview_f);
             preview.fonts = Fonts::new(preview_f);
@@ -1256,14 +1256,14 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
             preview.ocr_ready = true;
             preview.cached_countdown = "距触发：--".to_string();
             preview.cached_clock_rect = "时钟区域：x=120, y=80, 170×40".to_string();
-            preview.cached_click_point = "确定键坐标：(802, 604)（可重新抓取覆盖）".to_string();
-            preview.cached_offset = "时钟偏差：游戏时钟比本机快 137 ms".to_string();
+            preview.cached_click_point = "目标坐标：(802, 604)（可重新抓取覆盖）".to_string();
+            preview.cached_offset = "时钟偏差：屏幕时钟比本机快 137 ms".to_string();
             preview.cached_ocr_status = "时钟识别：PP-OCR 就绪，已校准".to_string();
             preview.logs = vec![
-                "[19:29:50] 提示：识别内嵌 PP-OCR 模型完成（首次校准自动加载），无需学习数字；校准/待命期间游戏时钟画面必须可见。".to_string(),
+                "[19:29:50] 提示：识别内嵌 PP-OCR 模型完成（首次校准自动加载），无需学习数字；校准/待命期间屏幕时钟画面必须可见。".to_string(),
                 "[19:29:52] 已框选时钟区域：x=120, y=80, 170×40。".to_string(),
-                "[19:29:58] 校准完成：捕捉 4 次秒翻转，游戏时钟比本机快 137 ms".to_string(),
-                "[19:29:59] 已记录确定键坐标：(802, 604)（按钮 5 秒倒计时抓取）".to_string(),
+                "[19:29:58] 校准完成：捕捉 4 次秒翻转，屏幕时钟比本机快 137 ms".to_string(),
+                "[19:29:59] 已记录目标坐标：(802, 604)（按钮 5 秒倒计时抓取）".to_string(),
             ];
             let mut ok = false;
             if let Some(canvas) = MemoryCanvas::new(740, 630) {

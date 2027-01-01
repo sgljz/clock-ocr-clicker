@@ -1,4 +1,4 @@
-//! 配置持久化：exe 同目录 GfQueueHelper.ini（key=value，UTF-8），键名与 C# 版逐一对应。
+//! 配置持久化：exe 同目录 ClockClicker.ini（key=value，UTF-8）。
 
 use std::fs;
 use std::path::Path;

@@ -1,4 +1,4 @@
-//! 端到端冒烟：用小窗口模拟游戏时钟（真实 GDI 渲染 + 真实屏幕抓取），
+//! 端到端冒烟：用小窗口模拟时钟（真实 GDI 渲染 + 真实屏幕抓取），
 //! 走 单帧 PP-OCR 识别 → 4 秒 OCR 采样翻转校准 的完整链路。命令行：--e2e
 
 use std::cell::Cell;
@@ -130,7 +130,7 @@ pub fn run() -> i32 {
             pump(250);
 
             let rect = Region { x: SIM_X, y: SIM_Y, w: SIM_W, h: SIM_H };
-            // 运行模拟游戏时钟：显示 = floor(本机 + offset)
+            // 运行模拟时钟：显示 = floor(本机 + offset)
             SetTimer(hwnd, 1, 40, None);
             pump(600);
 

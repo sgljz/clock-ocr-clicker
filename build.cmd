@@ -10,7 +10,7 @@ if not defined DEPEND goto :depend_ready
 for %%I in ("%DEPEND%") do set "DEPEND=%%~fI"
 set "RUSTUP_HOME=%DEPEND%\rustup"
 set "CARGO_HOME=%DEPEND%\cargo"
-if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=%DEPEND%\build\gfq_clock_rust"
+if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=%DEPEND%\build\clock_ocr_clicker"
 set "PATH=%DEPEND%\cargo\bin;%DEPEND%\tools\msys2-binutils\mingw64\bin;%PATH%"
 set "WINDRES=%DEPEND%\tools\msys2-binutils\mingw64\bin\windres.exe"
 :depend_ready
@@ -30,6 +30,7 @@ echo [*] Generating icon.ico...
 if errorlevel 1 ( echo [ERROR] icon generation failed & exit /b 1 )
 
 echo [*] Compiling icon resource...
+if not exist "%CARGO_TARGET_DIR%" mkdir "%CARGO_TARGET_DIR%"
 "%WINDRES%" -i "tools\icon.rc" -o "%CARGO_TARGET_DIR%\icon.o" -O coff --preprocessor="%PY%" --preprocessor-arg="%CD%\tools\preprocess.py"
 if errorlevel 1 ( echo [ERROR] windres failed & exit /b 1 )
 set "RUSTFLAGS=-C link-arg=%CARGO_TARGET_DIR%\icon.o"
@@ -39,13 +40,13 @@ cargo build --release
 if errorlevel 1 ( echo [ERROR] cargo build failed & exit /b 1 )
 
 echo [*] Installing Chinese-named exe...
-set "PKG=攻防自动排队-获取游戏时间自定义时间版-Rust-v1.1.0"
-set "EXE=攻防自动排队-获取游戏时间自定义时间版-Rust.exe"
+set "PKG=时钟识别定时点击-v1.2.0"
+set "EXE=时钟识别定时点击.exe"
 if not exist "%PKG%" mkdir "%PKG%"
-if exist "%PKG%\GfQueueHelper.ini" del /Q "%PKG%\GfQueueHelper.ini"
-copy /Y "%CARGO_TARGET_DIR%\release\gf_queue_helper_clock_rust.exe" "%EXE%" >nul
+if exist "%PKG%\ClockClicker.ini" del /Q "%PKG%\ClockClicker.ini"
+copy /Y "%CARGO_TARGET_DIR%\release\clock_ocr_clicker.exe" "%EXE%" >nul
 if errorlevel 1 ( echo [ERROR] copy failed & exit /b 1 )
-copy /Y "%CARGO_TARGET_DIR%\release\gf_queue_helper_clock_rust.exe" "%PKG%\%EXE%" >nul
+copy /Y "%CARGO_TARGET_DIR%\release\clock_ocr_clicker.exe" "%PKG%\%EXE%" >nul
 if errorlevel 1 ( echo [ERROR] copy failed & exit /b 1 )
 
 echo [OK] %PKG%\%EXE%
