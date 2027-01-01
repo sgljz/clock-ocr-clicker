@@ -385,6 +385,7 @@ impl MainForm {
                             err));
                     }
                     self.refresh_labels();
+                    self.update_button_states();
                 }
                 UiMsg::ArmingDone { completed, timing_ms, count, x, y, target } => {
                     self.running = false;
@@ -396,6 +397,7 @@ impl MainForm {
                         self.log("待命已停止，未触发。");
                     }
                     self.refresh_labels();
+                    self.update_button_states();
                     self.invalidate_status();
                 }
             }
@@ -1291,6 +1293,22 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
                 SendMessageW(hwnd, WM_COMMAND, wp_cmd, ed0 as isize);
             }
             let input_ok = focus_ok && text_ok && form.cfg.hour == 19;
+            // 回归：校准完成（成功/失败）与待命结束后必须重新启用输入框与按钮（曾漏调 update_button_states）
+            form.calibrating = true;
+            form.update_button_states();
+            let disabled_during = IsWindowEnabled(ed0) == FALSE;
+            let _ = form.tx.send(UiMsg::CalibrationDone { ok: true, offset: 0.123, flips: 3, err: String::new() });
+            form.drain_messages();
+            let enabled_after_cal = IsWindowEnabled(ed0) != FALSE && !form.calibrating;
+            form.running = true;
+            form.update_button_states();
+            let disabled_running = IsWindowEnabled(ed0) == FALSE;
+            let _ = form.tx.send(UiMsg::ArmingDone {
+                completed: false, timing_ms: 0.0, count: 3, x: 0, y: 0, target: "19:30:00.000".to_string(),
+            });
+            form.drain_messages();
+            let enabled_after_arm = IsWindowEnabled(ed0) != FALSE && !form.running;
+            let state_ok = disabled_during && enabled_after_cal && disabled_running && enabled_after_arm;
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
             let clip_ok = style & WS_CLIPCHILDREN != 0;
             form.refresh_labels();
@@ -1334,21 +1352,20 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
                 .ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
                 .unwrap_or_else(|| PathBuf::from("."));
             let line = if ok && learn_ok {
-                format!("SMOKE OK DPI={} INPUT={} CLIP={} FOCUS={} TEXT={} HOUR={}\r\n", sys_dpi,
+                format!("SMOKE OK DPI={} INPUT={} CLIP={} STATE={}\r\n", sys_dpi,
                     if input_ok { "OK" } else { "FAIL" },
                     if clip_ok { "OK" } else { "FAIL" },
-                    if focus_ok { "OK" } else { "FAIL" },
-                    text,
-                    form.cfg.hour)
+                    if state_ok { "OK" } else { "FAIL" })
             } else {
-                format!("SMOKE FAIL DPI={} INPUT={} CLIP={} LEARN={}\r\n", sys_dpi,
+                format!("SMOKE FAIL DPI={} INPUT={} CLIP={} STATE={} LEARN={}\r\n", sys_dpi,
                     if input_ok { "OK" } else { "FAIL" },
                     if clip_ok { "OK" } else { "FAIL" },
+                    if state_ok { "OK" } else { "FAIL" },
                     if learn_ok { "OK" } else { "FAIL" })
             };
             let _ = fs::write(exe_dir.join("smoke.log"), line);
             DestroyWindow(hwnd);
-            return if ok && learn_ok && input_ok && clip_ok { 0 } else { 1 };
+            return if ok && learn_ok && input_ok && clip_ok && state_ok { 0 } else { 1 };
         }
 
         ShowWindow(hwnd, SW_SHOW);

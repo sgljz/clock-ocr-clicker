@@ -31,7 +31,7 @@ cargo build --release
 if errorlevel 1 ( echo [ERROR] cargo build failed & exit /b 1 )
 
 echo [*] Installing Chinese-named exe...
-set "PKG=攻防自动排队-获取游戏时间自定义时间版-Rust-v1.0.0"
+set "PKG=攻防自动排队-获取游戏时间自定义时间版-Rust-v1.0.1"
 set "EXE=攻防自动排队-获取游戏时间自定义时间版-Rust.exe"
 if not exist "%PKG%" mkdir "%PKG%"
 if exist "%PKG%\GfQueueHelper.ini" del /Q "%PKG%\GfQueueHelper.ini"

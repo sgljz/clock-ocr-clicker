@@ -2,7 +2,7 @@
 
 ![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows)
-![Release](https://img.shields.io/badge/release-v1.0.0-blue)
+![Release](https://img.shields.io/badge/release-v1.0.1-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 剑网三 · 阵营攻防进图排队辅助：**截屏识别游戏内时钟（游戏服务器时间）→ 到手动设定的目标时刻（精确到毫秒）自动点击游戏内【确定】按钮**。本项目是 C# 版（`攻防自动排队-获取游戏时间自定义时间版-C#`）的完整 Rust 重构，单文件 exe、免安装。
@@ -27,14 +27,16 @@
 
 ## 下载安装
 
-在本仓库 **Releases** 页下载 `v1.0.0` 附件：
+在本仓库 **Releases** 页下载 `v1.0.1` 附件：
 
 | 项目 | 说明 |
 |---|---|
-| 附件名 | `GF-Auto-Queue-Clock-Rust-v1.0.0.exe`（中文全称「攻防自动排队-获取游戏时间自定义时间版-Rust.exe」；因 GitHub 附件名会剥离中文，发布采用 ASCII 名称） |
-| 体积 / SHA-256 | 839,680 字节；`8d7f40b406688a403a61ac274036be129b50fbb975c979e6a58d1dbc230af64f` |
+| 附件名 | `GF-Auto-Queue-Clock-Rust-v1.0.1.exe`（中文全称「攻防自动排队-获取游戏时间自定义时间版-Rust.exe」；因 GitHub 附件名会剥离中文，发布采用 ASCII 名称） |
+| 体积 / SHA-256 | 840,192 字节；`c85ce6029348f2ade117abd5bb274ccfbb9b578a4d4dfcd795606b2d61b60fbc` |
 | 运行环境 | Windows 10 / 11（x64）；无需 .NET、无需安装运行库 |
 | 使用方式 | 双击运行，同意 UAC 提权；内嵌自定义图标。拷贝到其他 Win10/11 电脑即可使用，不带 ini 时按默认参数（目标 19:30:00.000）运行 |
+
+> v1.0.1 修复：校准完成（无论成功或失败）与待命触发结束后，输入框与按钮未恢复可用、导致无法修改目标时间的问题。
 
 ## 使用方法
 
