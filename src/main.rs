@@ -1,12 +1,11 @@
 #![windows_subsystem = "windows"]
 
-mod autolearn;
 mod calibration;
-mod clock_ocr;
 mod config;
 mod e2e;
 mod elevate;
 mod hrclock;
+mod ocr;
 mod png;
 mod region;
 mod screen;

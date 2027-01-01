@@ -1,22 +1,19 @@
 //! 端到端冒烟：用小窗口模拟游戏时钟（真实 GDI 渲染 + 真实屏幕抓取），
-//! 走 学习模板 → 实时识别 → 翻转校准 的完整链路。命令行：--e2e
+//! 走 单帧 PP-OCR 识别 → 4 秒 OCR 采样翻转校准 的完整链路。命令行：--e2e
 
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::fs;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::autolearn;
 use crate::calibration;
-use crate::clock_ocr::{self, ClockTemplates};
 use crate::config::Region;
 use crate::hrclock;
+use crate::ocr;
 use crate::screen::grab_rect;
 use crate::ui::APP_NAME;
 use crate::win32::*;
@@ -101,6 +98,10 @@ pub fn run() -> i32 {
         }
     };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+        let desc = ocr::ensure_ready().map_err(|e| format!("OCR 引擎初始化失败：{}", e))?;
+        sb.push_str(&format!("ocr engine: {}\r\n", desc));
+        must(true, "内嵌 PP-OCR 引擎加载成功", &mut sb, &mut fails);
+
         unsafe {
             let hinst = GetModuleHandleW(ptr::null());
             let cls = wide("GfqClockSim");
@@ -128,99 +129,48 @@ pub fn run() -> i32 {
             UpdateWindow(hwnd);
             pump(250);
 
-            let mut tpl = ClockTemplates::new();
             let rect = Region { x: SIM_X, y: SIM_Y, w: SIM_W, h: SIM_H };
-            let b = grab_rect(rect.x, rect.y, rect.w, rect.h).ok_or("首次截屏失败")?;
-            clock_ocr::learn(&b, rect.w, rect.h, "23:59:58", &mut tpl)
-                .map_err(|e| format!("学习 23:59:58 失败：{}", e))?;
-            st.text = "10:46:27".to_string();
-            InvalidateRect(hwnd, ptr::null(), FALSE);
-            pump(250);
-            let b = grab_rect(rect.x, rect.y, rect.w, rect.h).ok_or("第二次截屏失败")?;
-            clock_ocr::learn(&b, rect.w, rect.h, "10:46:27", &mut tpl)
-                .map_err(|e| format!("学习 10:46:27 失败：{}", e))?;
-            sb.push_str(&format!("learned templates: {}/10\r\n", tpl.count()));
-            must(tpl.count() == 10, "两张模拟时钟图学满 0-9 模板", &mut sb, &mut fails);
-
-            // 自动学习（免读数）：把模拟时钟拨到 23:59:55.5 起走，真实截屏走自动定标链路
-            let target_start = 23.0 * 3600.0 + 59.0 * 60.0 + 55.5;
-            let mut off = target_start - hrclock::local_sec_of_day();
-            if off < 0.0 {
-                off += 86400.0;
-            }
-            st.offset = off;
-            SetTimer(hwnd, 1, 40, None);
-            pump(300);
-            let cancel = Arc::new(AtomicBool::new(true));
-            let cancel_th = Arc::clone(&cancel);
-            let (tx, rx) = mpsc::channel();
-            let handle = thread::spawn(move || {
-                let out = autolearn::run(rect, 45_000, &cancel_th, |_| {});
-                let _ = tx.send(out);
-            });
-            while !handle.is_finished() {
-                pump(5);
-            }
-            let out = rx.recv().unwrap_or(autolearn::AutoLearnOutcome::Failed(
-                "自动学习线程无返回".to_string(),
-            ));
-            match out {
-                autolearn::AutoLearnOutcome::Done { tpl: atpl, elapsed_ms } => {
-                    sb.push_str(&format!(
-                        "autolearn: ok=true templates={} elapsed={}ms\r\n",
-                        atpl.count(), elapsed_ms));
-                    must(atpl.count() == 10, "自动学习（真实截屏自动定标）学满 10/10 模板", &mut sb, &mut fails);
-                    let b = grab_rect(rect.x, rect.y, rect.w, rect.h).ok_or("自动学习后截屏失败")?;
-                    let r = clock_ocr::decode(&b, rect.w, rect.h, &atpl);
-                    let expect = hrclock::local_sec_of_day() + st.offset;
-                    let ok_time = if r.ok {
-                        let mut diff = (r.sec_of_day as f64 - expect).rem_euclid(86400.0);
-                        if diff > 43200.0 {
-                            diff = 86400.0 - diff;
-                        }
-                        diff <= 2.0
-                    } else {
-                        false
-                    };
-                    sb.push_str(&format!(
-                        "autolearn decode: {} expect~{}\r\n",
-                        if r.ok { r.digits.clone() } else { format!("ERR {}", r.error) },
-                        hrclock::format_sec_no_ms(expect)));
-                    must(ok_time, "自动学习模板识别当前画面时间正确（±2s）", &mut sb, &mut fails);
-                }
-                autolearn::AutoLearnOutcome::Canceled => {
-                    sb.push_str("autolearn: canceled\r\n");
-                    must(false, "自动学习未被取消", &mut sb, &mut fails);
-                }
-                autolearn::AutoLearnOutcome::Failed(e) => {
-                    sb.push_str(&format!("autolearn: ok=false err={}\r\n", e));
-                    must(false, "自动学习（真实截屏自动定标）成功", &mut sb, &mut fails);
-                }
-            }
-            // 恢复 0.137 偏移，继续原有的运行中识别与校准检查
-            st.offset = 0.137;
-            pump(300);
-
             // 运行模拟游戏时钟：显示 = floor(本机 + offset)
-            pump(1200);
+            SetTimer(hwnd, 1, 40, None);
+            pump(600);
 
-            let b = grab_rect(rect.x, rect.y, rect.w, rect.h).ok_or("运行中截屏失败")?;
-            let r = clock_ocr::decode(&b, rect.w, rect.h, &tpl);
-            if r.ok {
-                sb.push_str(&format!("decode now: {} ({}:{}:{})\r\n", r.digits,
-                    &r.digits[0..2], &r.digits[2..4], &r.digits[4..6]));
-                must(true, "运行中单帧识别成功", &mut sb, &mut fails);
-            } else {
-                sb.push_str(&format!("decode now: ERR {}\r\n", r.error));
-                must(false, "运行中单帧识别成功", &mut sb, &mut fails);
+            // 单帧真实截屏 → OCR 识别（截屏偶发失败时短暂重试）
+            let mut grab_ok = None;
+            for _ in 0..5 {
+                if let Some(img) = grab_rect(rect.x, rect.y, rect.w, rect.h) {
+                    grab_ok = Some(img);
+                    break;
+                }
+                pump(30);
+            }
+            let b = grab_ok.ok_or("运行中截屏失败")?;
+            let expect = hrclock::local_sec_of_day() + st.offset;
+            match ocr::recognize_clock(&b, rect.w, rect.h) {
+                Ok(rd) => {
+                    // 模拟时钟只显示到整秒（显示值 = floor(本机 + offset)），与识别结果的整秒差应在 1 秒内
+                    let expect_floor = expect.floor() as i64;
+                    let mut diff = (rd.sec_of_day as i64 - expect_floor).rem_euclid(86400);
+                    if diff > 43200 {
+                        diff = 86400 - diff;
+                    }
+                    sb.push_str(&format!(
+                        "decode now: {} text={:?} conf={:.3} escalated={} expect~{} diff={}s\r\n",
+                        rd.digits, rd.text, rd.conf, rd.escalated,
+                        hrclock::format_sec_no_ms(expect), diff));
+                    must(rd.digits.len() == 6 && diff <= 1,
+                        "运行中单帧 OCR 识别正确（与显示整秒差 ≤1s）", &mut sb, &mut fails);
+                }
+                Err(e) => {
+                    sb.push_str(&format!("decode now: ERR {}\r\n", e));
+                    must(false, "运行中单帧 OCR 识别正确（与显示整秒差 ≤1s）", &mut sb, &mut fails);
+                }
             }
 
-            // 后台校准 4 秒；主线程泵消息让模拟时钟继续走
+            // 后台 4 秒 OCR 采样校准；主线程泵消息让模拟时钟继续走
             let true_offset = 0.137f64;
-            let tpl_for_cal = tpl.clone();
             let (tx, rx) = mpsc::channel();
             let handle = thread::spawn(move || {
-                let res = calibration::run_calibration(rect, &tpl_for_cal, 4000);
+                let res = calibration::run_calibration(rect, 4000);
                 let _ = tx.send(res);
             });
             while !handle.is_finished() {

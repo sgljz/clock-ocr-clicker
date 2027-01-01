@@ -32,8 +32,6 @@ pub struct AppConfig {
     pub milli: i32,
     pub count: i32,
     pub interval: i32,
-    /// 10 个数字模板的 base64 字符串（空串表示未学习）
-    pub templates: [String; 10],
 }
 
 impl Default for AppConfig {
@@ -48,7 +46,6 @@ impl Default for AppConfig {
             milli: 0,
             count: 3,
             interval: 60,
-            templates: std::array::from_fn(|_| String::new()),
         }
     }
 }
@@ -129,15 +126,8 @@ impl AppConfig {
                         cfg.interval = clamp(t, 10, 1000);
                     }
                 }
-                _ => {
-                    if let Some(rest) = k.strip_prefix("tpl") {
-                        if let Ok(d) = rest.parse::<usize>() {
-                            if d < 10 && !v.is_empty() {
-                                cfg.templates[d] = v.to_string();
-                            }
-                        }
-                    }
-                }
+                // 其余键（含 v1.0.x 遗留的 tpl0~tpl9 模板）忽略
+                _ => {}
             }
         }
         cfg
@@ -164,11 +154,6 @@ impl AppConfig {
         lines.push(format!("ms={}", self.milli));
         lines.push(format!("count={}", self.count));
         lines.push(format!("interval={}", self.interval));
-        for d in 0..10 {
-            if !self.templates[d].is_empty() {
-                lines.push(format!("tpl{}={}", d, self.templates[d]));
-            }
-        }
         let mut out = lines.join("\r\n");
         out.push_str("\r\n");
         out
@@ -203,12 +188,12 @@ mod tests {
         assert_eq!(c.milli, 999);
         assert_eq!(c.count, 20);
         assert_eq!(c.interval, 10);
-        assert_eq!(c.templates[3], "AQID");
-        assert!(c.templates[8].is_empty());
+        // 旧版模板键（tpl0~tpl9）被忽略且不报错
+        assert!(!c.to_text().contains("tpl"));
     }
 
     #[test]
-    fn roundtrips_and_omits_empty_templates() {
+    fn roundtrips_without_templates() {
         let mut c = AppConfig::default();
         c.clock_rect = Region { x: 1, y: 2, w: 170, h: 40 };
         c.click_x = 500;
@@ -216,18 +201,12 @@ mod tests {
         c.hour = 19;
         c.minute = 30;
         c.milli = 50;
-        c.templates[0] = "abc=".to_string();
-        c.templates[9] = "xyz".to_string();
         let t = c.to_text();
-        assert!(t.contains("tpl0=abc=\r\n"));
-        assert!(t.contains("tpl9=xyz\r\n"));
-        assert!(!t.contains("tpl1="));
+        assert!(!t.contains("tpl"));
         let back = AppConfig::parse(&t);
         assert_eq!(back.clock_rect, c.clock_rect);
         assert_eq!(back.click_x, 500);
         assert_eq!(back.milli, 50);
-        assert_eq!(back.templates[0], "abc=");
-        assert_eq!(back.templates[9], "xyz");
     }
 
     #[test]

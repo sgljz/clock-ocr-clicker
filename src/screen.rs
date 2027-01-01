@@ -140,13 +140,11 @@ unsafe fn make_dib(dc: HDC, w: i32, h: i32) -> Option<(HBITMAP, *mut u8)> {
     Some((bmp, pv as *mut u8))
 }
 
-/// 把 BGRA 像素画到指定 HDC（用于框选遮罩底图与学习弹窗放大图）。
+/// 把 BGRA 像素画到指定 HDC（框选遮罩底图与合成时钟绘制用）。
 pub struct MemBitmap {
     dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
-    w: i32,
-    h: i32,
 }
 
 impl MemBitmap {
@@ -166,21 +164,12 @@ impl MemBitmap {
                 ptr::copy_nonoverlapping(bgra.as_ptr(), bits, (w as usize) * (h as usize) * 4);
             }
             let old = SelectObject(dc, bmp);
-            Some(Self { dc, bmp, old, w, h })
+            Some(Self { dc, bmp, old })
         }
     }
 
     pub fn draw_to(&self, dest: HDC, x: i32, y: i32, w: i32, h: i32) {
         unsafe { BitBlt(dest, x, y, w, h, self.dc, 0, 0, SRCCOPY); }
-    }
-
-    /// 最近邻拉伸（对应 C# 的 NearestNeighbor 放大）。
-    pub fn draw_stretched(&self, dest: HDC, x: i32, y: i32, dw: i32, dh: i32) {
-        unsafe {
-            let old = SetStretchBltMode(dest, COLORONCOLOR);
-            StretchBlt(dest, x, y, dw, dh, self.dc, 0, 0, self.w, self.h, SRCCOPY);
-            SetStretchBltMode(dest, old);
-        }
     }
 
     pub fn dc(&self) -> HDC { self.dc }

@@ -8,14 +8,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::autolearn::{self, AutoLearnOutcome};
 use crate::calibration;
-use crate::clock_ocr::{self, ClockTemplates};
 use crate::config::AppConfig;
 use crate::hrclock;
 use crate::png;
 use crate::region;
-use crate::screen::{self, MemBitmap, MemoryCanvas};
+use crate::screen::MemoryCanvas;
 use crate::win32::*;
 
 pub const APP_NAME: &str = "攻防自动排队-获取游戏时间自定义时间版-Rust";
@@ -27,15 +25,11 @@ enum UiMsg {
     Log(String),
     CalibrationDone { ok: bool, offset: f64, flips: i32, err: String },
     ArmingDone { completed: bool, timing_ms: f64, count: i32, x: i32, y: i32, target: String },
-    AutoLearnProgress { clusters: usize, labeled: usize, anchored: bool },
-    AutoLearnDone { ok: bool, canceled: bool, err: String, elapsed_s: u32, tpl: Option<ClockTemplates> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Btn {
     Select,
-    Learn,
-    Auto,
     Calibrate,
     Grab,
     Start,
@@ -117,13 +111,10 @@ struct Layout {
     click_hint: RECT,
     note: RECT,
     btn_select: RECT,
-    btn_learn: RECT,
-    btn_auto: RECT,
     btn_cal: RECT,
     btn_grab: RECT,
     grab_hint: RECT,
     lbl_clock_rect: RECT,
-    lbl_template: RECT,
     lbl_click_point: RECT,
     btn_start: RECT,
     btn_stop: RECT,
@@ -168,14 +159,11 @@ impl Layout {
             interval_label: in2(158, 56, 100, 22),
             click_hint: in2(330, 57, 350, 20),
             note: in2(14, 90, 664, 20),
-            btn_select: r(24, 326, 132, 34),
-            btn_learn: r(162, 326, 86, 34),
-            btn_auto: r(254, 326, 96, 34),
-            btn_cal: r(356, 326, 102, 34),
-            btn_grab: r(464, 326, 118, 34),
-            grab_hint: r(588, 333, 128, 20),
-            lbl_clock_rect: r(24, 372, 350, 20),
-            lbl_template: r(380, 372, 336, 20),
+            btn_select: r(24, 326, 150, 34),
+            btn_cal: r(186, 326, 120, 34),
+            btn_grab: r(318, 326, 150, 34),
+            grab_hint: r(480, 333, 230, 20),
+            lbl_clock_rect: r(24, 372, 692, 20),
             lbl_click_point: r(24, 394, 692, 20),
             btn_start: r(24, 420, 170, 42),
             btn_stop: r(206, 420, 100, 42),
@@ -230,18 +218,6 @@ fn draw(dc: HDC, font: HFONT, text: &str, rc: &RECT, color: COLORREF, fmt: UINT)
     }
 }
 
-fn draw_multi(dc: HDC, font: HFONT, text: &str, rc: &RECT, color: COLORREF) {
-    unsafe {
-        let old = SelectObject(dc, font);
-        SetTextColor(dc, color);
-        SetBkMode(dc, TRANSPARENT);
-        let mut r = *rc;
-        let ws = wide(text);
-        DrawTextW(dc, ws.as_ptr(), -1, &mut r, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
-        SelectObject(dc, old);
-    }
-}
-
 fn wrap_line(dc: HDC, font: HFONT, s: &str, max_w: i32) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -283,14 +259,12 @@ fn fmt_seconds_ms(sec: f64) -> String {
 
 thread_local! {
     static MAIN_INIT_PARAM: Cell<*mut c_void> = const { Cell::new(ptr::null_mut()) };
-    static LEARN_INIT_PARAM: Cell<*mut c_void> = const { Cell::new(ptr::null_mut()) };
 }
 
 struct MainForm {
     hwnd: HWND,
     ini_path: PathBuf,
     cfg: AppConfig,
-    tpl: ClockTemplates,
     f: f32,
     layout: Layout,
     fonts: Fonts,
@@ -302,9 +276,7 @@ struct MainForm {
     game_offset: Option<f64>,
     running: bool,
     calibrating: bool,
-    autolearning: bool,
-    learn_status: String,
-    learn_cancel: Arc<AtomicBool>,
+    ocr_ready: bool,
     grab_deadline: Option<Instant>,
     target_sec: f64,
     running_flag: Arc<AtomicBool>,
@@ -312,7 +284,6 @@ struct MainForm {
     rx: Receiver<UiMsg>,
     logs: Vec<String>,
     cached_clock_rect: String,
-    cached_template: String,
     cached_click_point: String,
     cached_offset: String,
     cached_ocr_status: String,
@@ -324,12 +295,10 @@ struct MainForm {
 impl MainForm {
     fn new(hwnd: HWND, ini_path: PathBuf) -> Self {
         let cfg = AppConfig::load(&ini_path);
-        let mut tpl = ClockTemplates::new();
-        tpl.load_from_strings(&cfg.templates);
         let f = dpi_factor(hwnd);
         let (tx, rx) = mpsc::channel();
         let mut form = Self {
-            hwnd, ini_path, cfg, tpl, f,
+            hwnd, ini_path, cfg, f,
             layout: Layout::build(f),
             fonts: Fonts::new(f),
             edits: [ptr::null_mut(); NUM_COUNT],
@@ -337,16 +306,13 @@ impl MainForm {
             updating_edits: false,
             hover: None, pressed: None,
             game_offset: None,
-            running: false, calibrating: false, autolearning: false,
-            learn_status: String::new(),
-            learn_cancel: Arc::new(AtomicBool::new(true)),
+            running: false, calibrating: false, ocr_ready: false,
             grab_deadline: None,
             target_sec: 0.0,
             running_flag: Arc::new(AtomicBool::new(false)),
             tx, rx,
             logs: Vec::new(),
             cached_clock_rect: String::new(),
-            cached_template: String::new(),
             cached_click_point: String::new(),
             cached_offset: String::new(),
             cached_ocr_status: String::new(),
@@ -354,8 +320,8 @@ impl MainForm {
             cached_game: String::new(),
             cached_countdown: String::new(),
         };
-        form.log("就绪。步骤：① 框选时钟区域 → 自动学习（或 学习数字） → ② 校准时钟 → ③ 抓取确定键（5 秒倒计时） → ④ 开始待命。");
-        form.log("提示：时钟区域框在游戏内“时:分:秒”数字的位置；自动学习/校准/待命期间游戏时钟画面必须可见。");
+        form.log("就绪。步骤：① 框选时钟区域 → ② 校准时钟 → ③ 抓取确定键（5 秒倒计时） → ④ 开始待命。");
+        form.log("提示：识别内嵌 PP-OCR 模型完成（首次校准自动加载），无需学习数字；校准/待命期间游戏时钟画面必须可见。");
         form.refresh_labels();
         form
     }
@@ -387,48 +353,18 @@ impl MainForm {
                     self.calibrating = false;
                     if ok {
                         self.game_offset = Some(offset);
+                        self.ocr_ready = true;
                         let dir = if offset >= 0.0 { "快" } else { "慢" };
                         self.log(&format!("校准完成：捕捉 {} 次秒翻转，游戏时钟比本机{} {} ms",
                             flips, dir, fmt_seconds_ms(offset.abs())));
                     } else {
                         self.log(&format!("校准失败：{}", err));
                         self.warn(&format!(
-                            "校准失败：\n{}\n\n请确认：① 时钟区域框到了游戏内时:分:秒；② 已学习数字且读数正确；③ 游戏时钟画面当前可见；④ 时钟此刻在走动（秒在变化）。",
+                            "校准失败：\n{}\n\n请确认：① 时钟区域框到了游戏内时:分:秒；② 时钟区域画面清晰、无遮挡；③ 游戏时钟此刻在走动（秒在变化）。",
                             err));
                     }
                     self.refresh_labels();
                     self.update_button_states();
-                }
-                UiMsg::AutoLearnProgress { clusters, labeled, anchored } => {
-                    if self.autolearning {
-                        self.learn_status = if anchored {
-                            format!("正在自动学习：已标注 {}/10 位，请保持游戏时钟画面可见…", labeled.min(10))
-                        } else {
-                            format!("正在自动学习：已识别 {}/10 类字形，等待分钟进位锚点…", clusters.min(10))
-                        };
-                    }
-                }
-                UiMsg::AutoLearnDone { ok, canceled, err, elapsed_s, tpl } => {
-                    self.autolearning = false;
-                    self.learn_status.clear();
-                    if ok {
-                        if let Some(t) = tpl {
-                            self.tpl = t;
-                            self.save_config();
-                            self.log(&format!("自动学习完成：数字模板 {}/10（用时约 {} 秒），已写入配置。",
-                                self.tpl.count(), elapsed_s));
-                        }
-                    } else if canceled {
-                        self.log("自动学习已取消。");
-                    } else {
-                        self.log(&format!("自动学习失败：{}", err));
-                        self.warn(&format!(
-                            "自动学习失败：\n{}\n\n请保持游戏时钟画面清晰可见后重试，或点击“学习数字”手动学习模板。",
-                            err));
-                    }
-                    self.refresh_labels();
-                    self.update_button_states();
-                    self.invalidate_card1();
                 }
                 UiMsg::ArmingDone { completed, timing_ms, count, x, y, target } => {
                     self.running = false;
@@ -460,7 +396,6 @@ impl MainForm {
     }
 
     fn save_config(&mut self) {
-        self.cfg.templates = self.tpl.save_to_strings();
         self.cfg.save(&self.ini_path);
     }
 
@@ -543,20 +478,16 @@ impl MainForm {
     }
 
     fn button_enabled(&self, b: Btn) -> bool {
-        match b {
-            Btn::Stop => self.running || self.autolearning,
-            Btn::Auto => self.autolearning
-                || (!self.running && !self.calibrating && self.grab_deadline.is_none()),
-            _ => !self.running && !self.calibrating && !self.autolearning && self.grab_deadline.is_none(),
+        if b == Btn::Stop {
+            return self.running;
         }
+        !self.running && !self.calibrating && self.grab_deadline.is_none()
     }
 
     fn button_rect(&self, b: Btn) -> RECT {
         let l = &self.layout;
         match b {
             Btn::Select => l.btn_select,
-            Btn::Learn => l.btn_learn,
-            Btn::Auto => l.btn_auto,
             Btn::Calibrate => l.btn_cal,
             Btn::Grab => l.btn_grab,
             Btn::Start => l.btn_start,
@@ -565,7 +496,7 @@ impl MainForm {
     }
 
     fn button_at(&self, x: i32, y: i32) -> Option<Btn> {
-        for b in [Btn::Select, Btn::Learn, Btn::Auto, Btn::Calibrate, Btn::Grab, Btn::Start, Btn::Stop] {
+        for b in [Btn::Select, Btn::Calibrate, Btn::Grab, Btn::Start, Btn::Stop] {
             if point_in(&self.button_rect(b), x, y) {
                 return Some(b);
             }
@@ -576,14 +507,11 @@ impl MainForm {
     fn update_button_states(&mut self) {
         let l = &self.layout;
         self.invalidate(&l.btn_select);
-        self.invalidate(&l.btn_learn);
-        self.invalidate(&l.btn_auto);
         self.invalidate(&l.btn_cal);
         self.invalidate(&l.btn_grab);
         self.invalidate(&l.btn_start);
         self.invalidate(&l.btn_stop);
-        let idle = !self.running && !self.calibrating && !self.autolearning
-            && self.grab_deadline.is_none();
+        let idle = !self.running && !self.calibrating && self.grab_deadline.is_none();
         self.set_edits_enabled(idle);
     }
 
@@ -593,7 +521,6 @@ impl MainForm {
         } else {
             "时钟区域：未框选".to_string()
         };
-        let template = format!("数字模板：{}/10", self.tpl.count());
         let click_point = if self.cfg.has_click_point() {
             format!("确定键坐标：({}, {})（可重新抓取覆盖）", self.cfg.click_x, self.cfg.click_y)
         } else {
@@ -608,15 +535,13 @@ impl MainForm {
         };
         let ocr_status = if !self.cfg.has_clock_rect() {
             "时钟识别：未框选区域".to_string()
-        } else if self.tpl.count() == 0 {
-            "时钟识别：未学习数字".to_string()
+        } else if self.ocr_ready {
+            format!("时钟识别：PP-OCR 就绪，{}", if self.game_offset.is_none() { "待校准" } else { "已校准" })
         } else {
-            format!("时钟识别：模板 {}/10，{}", self.tpl.count(),
-                if self.game_offset.is_none() { "待校准" } else { "已校准" })
+            "时钟识别：PP-OCR 待加载（首次校准自动加载）".to_string()
         };
         let mut changed = false;
         if clock_rect != self.cached_clock_rect { self.cached_clock_rect = clock_rect; changed = true; }
-        if template != self.cached_template { self.cached_template = template; changed = true; }
         if click_point != self.cached_click_point { self.cached_click_point = click_point; changed = true; }
         if offset != self.cached_offset { self.cached_offset = offset; changed = true; }
         if ocr_status != self.cached_ocr_status {
@@ -676,8 +601,6 @@ impl MainForm {
     fn on_button(&mut self, b: Btn) {
         match b {
             Btn::Select => self.on_select_clock(),
-            Btn::Learn => self.on_learn(),
-            Btn::Auto => self.on_auto_learn(),
             Btn::Calibrate => self.on_calibrate(),
             Btn::Grab => self.on_grab_click(),
             Btn::Start => self.on_start(),
@@ -686,7 +609,7 @@ impl MainForm {
     }
 
     fn on_select_clock(&mut self) {
-        if self.running || self.calibrating || self.autolearning {
+        if self.running || self.calibrating {
             return;
         }
         unsafe { ShowWindow(self.hwnd, SW_HIDE); }
@@ -711,117 +634,23 @@ impl MainForm {
         self.invalidate(&self.layout.card1);
     }
 
-    fn on_learn(&mut self) {
-        if self.running || self.calibrating || self.autolearning {
-            return;
-        }
-        let _ = self.show_learn_dialog();
-    }
-
-    fn on_auto_learn(&mut self) {
-        if self.autolearning {
-            // 再点一次 = 取消
-            self.learn_cancel.store(false, Ordering::Relaxed);
-            self.log("正在取消自动学习…");
-            return;
-        }
-        if self.running || self.calibrating || self.grab_deadline.is_some() {
-            return;
-        }
-        if !self.cfg.has_clock_rect() {
-            self.warn("请先点击“① 框选时钟区域”，框住游戏内的时钟（时:分:秒）。");
-            return;
-        }
-        self.autolearning = true;
-        self.learn_status = "正在自动学习：准备采样…".to_string();
-        self.learn_cancel.store(true, Ordering::Relaxed);
-        self.update_button_states();
-        self.log("开始自动学习：连续采样时钟区域，自动标注 0-9 数字（约 10–70 秒，期间请保持游戏时钟画面可见、不要遮挡）…");
-        self.invalidate_card1();
-        let rect = self.cfg.clock_rect;
-        let cancel = Arc::clone(&self.learn_cancel);
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                autolearn::run(rect, autolearn::DEFAULT_TIME_LIMIT_MS, &cancel, |p| {
-                    let _ = tx.send(UiMsg::AutoLearnProgress {
-                        clusters: p.clusters,
-                        labeled: p.labeled,
-                        anchored: p.anchored,
-                    });
-                })
-            }));
-            let msg = match res {
-                Ok(AutoLearnOutcome::Done { tpl, elapsed_ms }) => UiMsg::AutoLearnDone {
-                    ok: true, canceled: false, err: String::new(),
-                    elapsed_s: ((elapsed_ms as f64) / 1000.0).round() as u32,
-                    tpl: Some(tpl),
-                },
-                Ok(AutoLearnOutcome::Canceled) => UiMsg::AutoLearnDone {
-                    ok: false, canceled: true, err: String::new(), elapsed_s: 0, tpl: None,
-                },
-                Ok(AutoLearnOutcome::Failed(e)) => UiMsg::AutoLearnDone {
-                    ok: false, canceled: false, err: e, elapsed_s: 0, tpl: None,
-                },
-                Err(_) => UiMsg::AutoLearnDone {
-                    ok: false, canceled: false, err: "自动学习线程异常".to_string(),
-                    elapsed_s: 0, tpl: None,
-                },
-            };
-            let _ = tx.send(msg);
-        });
-    }
-
-    fn show_learn_dialog(&mut self) -> bool {
-        if !self.cfg.has_clock_rect() {
-            self.warn("请先点击“① 框选时钟区域”，框住游戏内的时钟（时:分:秒）。");
-            return false;
-        }
-        let r = self.cfg.clock_rect;
-        let shot = match screen::grab_rect(r.x, r.y, r.w, r.h) {
-            Some(s) => s,
-            None => {
-                self.warn("截屏失败：无法截取时钟区域画面");
-                return false;
-            }
-        };
-        let outcome = learn_dialog::run(self.hwnd, self.f, shot, r.w, r.h, self.tpl.clone());
-        match outcome {
-            Some(o) if o.learned => {
-                self.tpl = o.tpl;
-                self.save_config();
-                self.log(&format!("数字模板：{}/10（{}）", self.tpl.count(), o.message));
-                self.refresh_labels();
-                true
-            }
-            _ => false,
-        }
-    }
-
     fn on_calibrate(&mut self) {
-        if self.running || self.calibrating || self.autolearning {
+        if self.running || self.calibrating {
             return;
         }
         if !self.cfg.has_clock_rect() {
-            self.warn("请先点击“① 框选时钟区域”。");
+            self.warn("请先点击“① 框选时钟区域”，框住游戏内显示时:分:秒 的时钟。");
             return;
-        }
-        if self.tpl.count() == 0 {
-            self.warn("还没有数字模板：请先点“自动学习”（或“学习数字”）学习模板。");
-            if !self.show_learn_dialog() {
-                return;
-            }
         }
         self.calibrating = true;
         self.update_button_states();
-        self.log("开始校准时钟（约 4.5 秒采样，请保持游戏时钟画面可见、不要遮挡时钟区域）…");
+        self.log("开始校准时钟（约 4.5 秒采样；首次会自动加载内嵌 PP-OCR 模型，请保持游戏时钟画面可见、不要遮挡时钟区域）…");
         self.invalidate_card1();
         let rect = self.cfg.clock_rect;
-        let tpl = self.tpl.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                calibration::run_calibration(rect, &tpl, 4500)
+                calibration::run_calibration(rect, 4500)
             }));
             let msg = match res {
                 Ok(Ok((off, flips))) => UiMsg::CalibrationDone { ok: true, offset: off, flips, err: String::new() },
@@ -833,7 +662,7 @@ impl MainForm {
     }
 
     fn on_grab_click(&mut self) {
-        if self.running || self.calibrating || self.autolearning || self.grab_deadline.is_some() {
+        if self.running || self.calibrating || self.grab_deadline.is_some() {
             return;
         }
         self.grab_deadline = Some(Instant::now() + Duration::from_secs(5));
@@ -856,7 +685,7 @@ impl MainForm {
     }
 
     fn on_start(&mut self) {
-        if self.running || self.calibrating || self.autolearning {
+        if self.running || self.calibrating {
             return;
         }
         if !self.cfg.has_clock_rect() {
@@ -865,10 +694,6 @@ impl MainForm {
         }
         if !self.cfg.has_click_point() {
             self.warn("请先点击“③ 抓取确定键”：点按钮后 5 秒内把鼠标移到游戏内【确定】按钮上并保持不动，倒计时结束自动记录坐标。");
-            return;
-        }
-        if self.tpl.count() == 0 {
-            self.warn("还没有数字模板：请先点“自动学习”（或“学习数字”），再点“② 校准时钟”。");
             return;
         }
         let Some(offset) = self.game_offset else {
@@ -926,10 +751,6 @@ impl MainForm {
     }
 
     fn on_stop(&mut self) {
-        if self.autolearning {
-            self.learn_cancel.store(false, Ordering::Relaxed);
-            self.log("收到停止请求，正在取消自动学习…");
-        }
         if self.running {
             self.running_flag.store(false, Ordering::Relaxed);
             self.log("收到停止请求，等待待命线程退出…");
@@ -957,12 +778,6 @@ impl MainForm {
         let countdown_text = if let Some(deadline) = self.grab_deadline {
             let rem = (deadline - Instant::now()).as_secs_f64().max(0.0);
             format!("抓取确定键：{:.1} 秒后记录鼠标位置…", rem)
-        } else if self.autolearning {
-            if self.learn_status.is_empty() {
-                "正在自动学习：准备采样…".to_string()
-            } else {
-                self.learn_status.clone()
-            }
         } else if self.calibrating {
             "正在校准时钟（约 4.5 秒，保持游戏画面可见）…".to_string()
         } else if self.running {
@@ -1012,13 +827,6 @@ impl MainForm {
             let (countdown_color, countdown) = if let Some(deadline) = self.grab_deadline {
                 let rem = (deadline - Instant::now()).as_secs_f64().max(0.0);
                 (rgb(255, 140, 0), format!("抓取确定键：{:.1} 秒后记录鼠标位置…", rem))
-            } else if self.autolearning {
-                let t = if self.learn_status.is_empty() {
-                    "正在自动学习：准备采样…".to_string()
-                } else {
-                    self.learn_status.clone()
-                };
-                (rgb(255, 140, 0), t)
             } else if self.calibrating {
                 (rgb(255, 140, 0), "正在校准时钟（约 4.5 秒，保持游戏画面可见）…".to_string())
             } else if self.running {
@@ -1072,8 +880,6 @@ impl MainForm {
 
             // 操作按钮
             self.button(dc, &l.btn_select, "① 框选时钟区域", Btn::Select, false);
-            self.button(dc, &l.btn_learn, "学习数字", Btn::Learn, false);
-            self.button(dc, &l.btn_auto, if self.autolearning { "取消学习" } else { "自动学习" }, Btn::Auto, false);
             self.button(dc, &l.btn_cal, "② 校准时钟", Btn::Calibrate, false);
             self.button(dc, &l.btn_grab, "③ 抓取确定键", Btn::Grab, false);
             draw(dc, self.fonts.small, "点击后 5 秒倒计时抓取", &l.grab_hint, rgb(120, 126, 138), DT_LEFT);
@@ -1081,7 +887,6 @@ impl MainForm {
             self.button(dc, &l.btn_stop, "停止", Btn::Stop, false);
 
             draw(dc, self.fonts.normal, &self.cached_clock_rect, &l.lbl_clock_rect, rgb(28, 34, 44), DT_LEFT);
-            draw(dc, self.fonts.normal, &self.cached_template, &l.lbl_template, rgb(28, 34, 44), DT_LEFT);
             draw(dc, self.fonts.normal, &self.cached_click_point, &l.lbl_click_point, rgb(28, 34, 44), DT_LEFT);
 
             if draw_edits {
@@ -1277,7 +1082,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM)
         }
         WM_CLOSE => {
             form.running_flag.store(false, Ordering::Relaxed);
-            form.learn_cancel.store(false, Ordering::Relaxed);
             form.save_config();
             unsafe { KillTimer(hwnd, 1); }
             DestroyWindow(hwnd);
@@ -1431,27 +1235,13 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
             form.drain_messages();
             let enabled_after_arm = IsWindowEnabled(ed0) != FALSE && !form.running;
             let state_ok = disabled_during && enabled_after_cal && disabled_running && enabled_after_arm;
-            // 回归：自动学习期间输入框禁用、「自动学习/停止」可用、可显示进度，结束后恢复
-            let ac = &form.layout.btn_auto;
-            let auto_hit = form.button_at(ac.left + ac.width() / 2, ac.top + ac.height() / 2) == Some(Btn::Auto);
-            form.autolearning = true;
-            form.update_button_states();
-            let auto_inputs_disabled = IsWindowEnabled(ed0) == FALSE;
-            let auto_buttons_ok = form.button_enabled(Btn::Stop) && form.button_enabled(Btn::Auto)
-                && !form.button_enabled(Btn::Calibrate) && !form.button_enabled(Btn::Learn);
-            let _ = form.tx.send(UiMsg::AutoLearnProgress { clusters: 8, labeled: 0, anchored: false });
-            form.drain_messages();
-            let auto_progress_shown = form.learn_status.contains("8/10");
-            let _ = form.tx.send(UiMsg::AutoLearnDone {
-                ok: false, canceled: true, err: String::new(), elapsed_s: 0, tpl: None,
+            // 按钮命中测试：精简后的 5 个按钮（学习/自动学习已移除）区域互不重叠
+            let hit_ok = [Btn::Select, Btn::Calibrate, Btn::Grab, Btn::Start, Btn::Stop].iter().all(|&b| {
+                let rc = form.button_rect(b);
+                form.button_at(rc.left + rc.width() / 2, rc.top + rc.height() / 2) == Some(b)
             });
-            form.drain_messages();
-            let auto_restored = IsWindowEnabled(ed0) != FALSE && !form.autolearning
-                && form.learn_status.is_empty();
-            let auto_ok = auto_hit && auto_inputs_disabled && auto_buttons_ok
-                && auto_progress_shown && auto_restored;
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-            let clip_ok = style & WS_CLIPCHILDREN != 0;
+            let clip_ok = style & WS_CLIPCHILDREN != 0 && hit_ok;
             form.refresh_labels();
 
             // 固定 96 DPI 基准 740×630 离屏渲染，供 README 截图与冒烟检查
@@ -1463,16 +1253,15 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
             preview.cached_local = "本机时间：19:29:58.234".to_string();
             preview.cached_game = "19:30:00.123".to_string();
             preview.game_offset = Some(0.137);
+            preview.ocr_ready = true;
             preview.cached_countdown = "距触发：--".to_string();
             preview.cached_clock_rect = "时钟区域：x=120, y=80, 170×40".to_string();
-            preview.cached_template = "数字模板：10/10".to_string();
             preview.cached_click_point = "确定键坐标：(802, 604)（可重新抓取覆盖）".to_string();
             preview.cached_offset = "时钟偏差：游戏时钟比本机快 137 ms".to_string();
-            preview.cached_ocr_status = "时钟识别：模板 10/10，已校准".to_string();
+            preview.cached_ocr_status = "时钟识别：PP-OCR 就绪，已校准".to_string();
             preview.logs = vec![
-                "[19:29:50] 提示：时钟区域框在游戏内“时:分:秒”数字的位置；自动学习/校准/待命期间游戏时钟画面必须可见。".to_string(),
+                "[19:29:50] 提示：识别内嵌 PP-OCR 模型完成（首次校准自动加载），无需学习数字；校准/待命期间游戏时钟画面必须可见。".to_string(),
                 "[19:29:52] 已框选时钟区域：x=120, y=80, 170×40。".to_string(),
-                "[19:29:55] 自动学习完成：数字模板 10/10（用时约 23 秒），已写入配置。".to_string(),
                 "[19:29:58] 校准完成：捕捉 4 次秒翻转，游戏时钟比本机快 137 ms".to_string(),
                 "[19:29:59] 已记录确定键坐标：(802, 604)（按钮 5 秒倒计时抓取）".to_string(),
             ];
@@ -1487,27 +1276,23 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
                     ok = fs::write(exe_dir.join("smoke.png"), png).is_ok();
                 }
             }
-            let learn_ok = learn_dialog::smoke_render();
             let exe_dir = std::env::current_exe()
                 .ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
                 .unwrap_or_else(|| PathBuf::from("."));
-            let line = if ok && learn_ok {
-                format!("SMOKE OK DPI={} INPUT={} CLIP={} STATE={} AUTO={}\r\n", sys_dpi,
+            let line = if ok {
+                format!("SMOKE OK DPI={} INPUT={} CLIP={} STATE={}\r\n", sys_dpi,
                     if input_ok { "OK" } else { "FAIL" },
                     if clip_ok { "OK" } else { "FAIL" },
-                    if state_ok { "OK" } else { "FAIL" },
-                    if auto_ok { "OK" } else { "FAIL" })
+                    if state_ok { "OK" } else { "FAIL" })
             } else {
-                format!("SMOKE FAIL DPI={} INPUT={} CLIP={} STATE={} AUTO={} LEARN={}\r\n", sys_dpi,
+                format!("SMOKE FAIL DPI={} INPUT={} CLIP={} STATE={} IMG=FAIL\r\n", sys_dpi,
                     if input_ok { "OK" } else { "FAIL" },
                     if clip_ok { "OK" } else { "FAIL" },
-                    if state_ok { "OK" } else { "FAIL" },
-                    if auto_ok { "OK" } else { "FAIL" },
-                    if learn_ok { "OK" } else { "FAIL" })
+                    if state_ok { "OK" } else { "FAIL" })
             };
             let _ = fs::write(exe_dir.join("smoke.log"), line);
             DestroyWindow(hwnd);
-            return if ok && learn_ok && input_ok && clip_ok && state_ok && auto_ok { 0 } else { 1 };
+            return if ok && input_ok && clip_ok && state_ok { 0 } else { 1 };
         }
 
         ShowWindow(hwnd, SW_SHOW);
@@ -1521,361 +1306,5 @@ pub fn run(ini_path: PathBuf, smoke: bool) -> i32 {
             DispatchMessageW(&msg);
         }
         0
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 学习数字模板弹窗（模态）
-// ---------------------------------------------------------------------------
-
-pub struct LearnOutcome {
-    pub learned: bool,
-    pub message: String,
-    pub tpl: ClockTemplates,
-}
-
-mod learn_dialog {
-    use super::*;
-
-    const CLIENT_W: i32 = 560;
-    const CLIENT_H: i32 = 372;
-
-    struct LearnState {
-        hwnd: HWND,
-        f: f32,
-        shot: Vec<u8>,
-        shot_w: i32,
-        shot_h: i32,
-        shot_mem: MemBitmap,
-        tpl: ClockTemplates,
-        edit: HWND,
-        btn_ok: HWND,
-        btn_cancel: HWND,
-        result_text: String,
-        result_error: bool,
-        learned: bool,
-        message: String,
-        outcome: Option<LearnOutcome>,
-        fonts: LearnFonts,
-    }
-
-    struct LearnFonts {
-        normal: HFONT,
-        small: HFONT,
-        mono: HFONT,
-        edit: HFONT,
-        btn: HFONT,
-    }
-
-    impl LearnFonts {
-        fn make(pt: f32, weight: i32, mono: bool, f: f32) -> HFONT {
-            unsafe {
-                let px = -((pt * 96.0 / 72.0 * f).round() as i32);
-                let face = wide(if mono { "Consolas" } else { "Microsoft YaHei UI" });
-                CreateFontW(px, 0, 0, 0, weight, 0, 0, 0,
-                    DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                    CLEARTYPE_QUALITY, DEFAULT_PITCH_FF_DONTCARE, face.as_ptr())
-            }
-        }
-        fn new(f: f32) -> Self {
-            Self {
-                normal: Self::make(9.5, FW_NORMAL, false, f),
-                small: Self::make(9.5, FW_NORMAL, false, f),
-                mono: Self::make(9.5, FW_NORMAL, true, f),
-                edit: Self::make(14.0, FW_BOLD, true, f),
-                btn: Self::make(9.5, FW_NORMAL, false, f),
-            }
-        }
-    }
-    impl Drop for LearnFonts {
-        fn drop(&mut self) {
-            unsafe {
-                for f in [self.normal, self.small, self.mono, self.edit, self.btn] {
-                    DeleteObject(f);
-                }
-            }
-        }
-    }
-
-    fn scale_pt(f: f32) -> f32 { f }
-
-    impl LearnState {
-        fn rect(&self, x: i32, y: i32, w: i32, h: i32) -> RECT {
-            scale_rect(make_rect(x, y, w, h), self.f)
-        }
-
-        fn zoom_box(&self) -> RECT {
-            let factor = (520 / self.shot_w.max(1)).min(140 / self.shot_h.max(1)).max(1);
-            let zw = (self.shot_w * factor).min(528);
-            let zh = (self.shot_h * factor).min(150);
-            self.rect(16, 40, zw, zh)
-        }
-
-        fn paint(&self, dc: HDC, cw: i32, ch: i32) {
-            unsafe {
-                let bg = CreateSolidBrush(rgb(255, 255, 255));
-                FillRect(dc, &make_rect(0, 0, cw, ch), bg);
-                DeleteObject(bg);
-
-                let r1 = self.rect(16, 12, 528, 22);
-                draw(dc, self.fonts.normal,
-                    "下面是刚截取的时钟区域（放大图）。请照着这张图读出时钟显示的时间填入下方：",
-                    &r1, rgb(28, 34, 44), DT_LEFT);
-
-                let pb = self.zoom_box();
-                let black = CreateSolidBrush(rgb(0, 0, 0));
-                FillRect(dc, &pb, black);
-                DeleteObject(black);
-                self.shot_mem.draw_stretched(dc, pb.left, pb.top, pb.width(), pb.height());
-                let border = CreateSolidBrush(rgb(90, 96, 106));
-                FrameRect(dc, &pb, border);
-                DeleteObject(border);
-
-                let r2 = self.rect(16, 212, 250, 24);
-                draw(dc, self.fonts.normal, "读数（HH:MM:SS，如 20:58:31）：",
-                    &r2, rgb(28, 34, 44), DT_LEFT);
-
-                let rr = self.rect(16, 250, 528, 46);
-                let color = if self.result_error { rgb(178, 34, 34) } else { rgb(105, 105, 105) };
-                draw_multi(dc, self.fonts.small, &self.result_text, &rr, color);
-            }
-        }
-
-        fn on_learn_click(&mut self) {
-            let text = wide_copy_to_buf(self.edit, 32);
-            let mut tpl = self.tpl.clone();
-            match clock_ocr::learn(&self.shot, self.shot_w, self.shot_h, &text, &mut tpl) {
-                Err(e) => {
-                    self.result_error = true;
-                    self.result_text = e;
-                    self.invalidate_result();
-                }
-                Ok(learned) => {
-                    self.tpl = tpl;
-                    self.learned = true;
-                    let r = clock_ocr::decode(&self.shot, self.shot_w, self.shot_h, &self.tpl);
-                    if r.ok {
-                        let d = &r.digits;
-                        let formatted = format!("{}:{}:{}", &d[0..2], &d[2..4], &d[4..6]);
-                        self.message = format!("已记录 {} 个数字位，回读校验通过（{}）", learned, formatted);
-                    } else {
-                        self.message = format!("已记录 {} 个数字位，但回读校验失败：{}。请检查读数是否与放大图一致。",
-                            learned, r.error);
-                    }
-                    self.outcome = Some(LearnOutcome {
-                        learned: true,
-                        message: self.message.clone(),
-                        tpl: self.tpl.clone(),
-                    });
-                    unsafe { DestroyWindow(self.hwnd); }
-                }
-            }
-        }
-
-        fn invalidate_result(&self) {
-            let rr = self.rect(16, 250, 528, 46);
-            unsafe { InvalidateRect(self.hwnd, &rr, FALSE); }
-        }
-    }
-
-    unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
-        if msg == WM_CREATE {
-            let p = LEARN_INIT_PARAM.with(|c| c.get());
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, p as isize);
-            return 0;
-        }
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut LearnState;
-        if ptr.is_null() {
-            return DefWindowProcW(hwnd, msg, wp, lp);
-        }
-        let st = &mut *ptr;
-        match msg {
-            WM_PAINT => {
-                let mut ps = PAINTSTRUCT {
-                    hdc: ptr::null_mut(), fErase: FALSE, rcPaint: RECT::default(),
-                    fRestore: FALSE, fIncUpdate: FALSE, rgbReserved: [0; 32],
-                };
-                let dc = BeginPaint(hwnd, &mut ps);
-                let mut rc = RECT::default();
-                GetClientRect(hwnd, &mut rc);
-                st.paint(dc, rc.width(), rc.height());
-                EndPaint(hwnd, &ps);
-                0
-            }
-            WM_ERASEBKGND => 1,
-            WM_COMMAND => {
-                let id = (wp as u32) & 0xFFFF;
-                let code = ((wp >> 16) & 0xFFFF) as u32;
-                if code == BN_CLICKED {
-                    if id == 1 {
-                        st.on_learn_click();
-                    } else if id == 2 {
-                        DestroyWindow(hwnd);
-                    }
-                }
-                0
-            }
-            WM_CLOSE => {
-                DestroyWindow(hwnd);
-                0
-            }
-            WM_DESTROY => {
-                PostQuitMessage(0);
-                0
-            }
-            _ => DefWindowProcW(hwnd, msg, wp, lp),
-        }
-    }
-
-    pub fn run(parent: HWND, f: f32, shot: Vec<u8>, w: i32, h: i32, tpl: ClockTemplates) -> Option<LearnOutcome> {
-        unsafe {
-            let hinst = GetModuleHandleW(ptr::null());
-            let cls = wide("GfqClockLearn");
-            let wc = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                style: 0,
-                lpfnWndProc: Some(wndproc),
-                cbClsExtra: 0, cbWndExtra: 0, hInstance: hinst,
-                hIcon: ptr::null_mut(),
-                hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
-                hbrBackground: ptr::null_mut(),
-                lpszMenuName: ptr::null(), lpszClassName: cls.as_ptr(),
-                hIconSm: ptr::null_mut(),
-            };
-            RegisterClassExW(&wc);
-            let shot_mem = MemBitmap::from_bgra(&shot, w, h)?;
-            let initial_result = format!(
-                "当前已学 {}/10 个数字。一次只能记录图里出现的数字；等几秒秒位变化后再学一次，把 0-9 学全会更稳。",
-                tpl.count());
-            let lf = LearnFonts::new(f);
-            let mut st = Box::new(LearnState {
-                hwnd: ptr::null_mut(), f,
-                shot, shot_w: w, shot_h: h, shot_mem, tpl,
-                edit: ptr::null_mut(), btn_ok: ptr::null_mut(), btn_cancel: ptr::null_mut(),
-                result_text: initial_result, result_error: false,
-                learned: false, message: String::new(), outcome: None,
-                fonts: lf,
-            });
-            LEARN_INIT_PARAM.with(|c| c.set(&mut *st as *mut LearnState as *mut c_void));
-            let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-            let mut outer = make_rect(0, 0, (CLIENT_W as f32 * f).round() as i32, (CLIENT_H as f32 * f).round() as i32);
-            AdjustWindowRectEx(&mut outer, style, FALSE, 0);
-            let mut pr = RECT::default();
-            GetWindowRect(parent, &mut pr);
-            let px = (pr.left + pr.right - outer.width()) / 2;
-            let py = (pr.top + pr.bottom - outer.height()) / 2;
-            let hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, cls.as_ptr(), wide("学习数字模板").as_ptr(),
-                style | WS_CLIPCHILDREN, px, py, outer.width(), outer.height(),
-                parent, ptr::null_mut(), hinst, ptr::null_mut());
-            if hwnd.is_null() {
-                return None;
-            }
-            st.hwnd = hwnd;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *st as *mut LearnState as isize);
-            let er = scale_rect(make_rect(268, 208, 130, 28), f);
-            let edit = CreateWindowExW(0, wide("EDIT").as_ptr(), ptr::null(),
-                WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL | ES_LEFT | WS_TABSTOP,
-                er.left, er.top, er.width(), er.height(),
-                hwnd, 10 as HMENU, hinst, ptr::null_mut());
-            if !edit.is_null() {
-                SendMessageW(edit, WM_SETFONT, st.fonts.edit as WPARAM, 1);
-                SendMessageW(edit, 0x00C5, 12, 0); // EM_SETLIMITTEXT
-            }
-            st.edit = edit;
-            let ok_r = scale_rect(make_rect(310, 320, 116, 36), f);
-            let cancel_r = scale_rect(make_rect(436, 320, 88, 36), f);
-            let btn_ok = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide("校验并学习").as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-                ok_r.left, ok_r.top, ok_r.width(), ok_r.height(),
-                hwnd, 1 as HMENU, hinst, ptr::null_mut());
-            let btn_cancel = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide("取消").as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                cancel_r.left, cancel_r.top, cancel_r.width(), cancel_r.height(),
-                hwnd, 2 as HMENU, hinst, ptr::null_mut());
-            st.btn_ok = btn_ok;
-            st.btn_cancel = btn_cancel;
-            for b in [st.btn_ok, st.btn_cancel] {
-                if !b.is_null() {
-                    SendMessageW(b, WM_SETFONT, st.fonts.btn as WPARAM, 1);
-                }
-            }
-            let _ = scale_pt;
-
-            EnableWindow(parent, FALSE);
-            ShowWindow(hwnd, SW_SHOW);
-            SetForegroundWindow(hwnd);
-            if !edit.is_null() {
-                SetFocus(edit);
-            }
-            let mut msg = MSG {
-                hwnd: ptr::null_mut(), message: 0, wParam: 0, lParam: 0, time: 0, pt: POINT::default(),
-            };
-            while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-                if IsDialogMessageW(hwnd, &mut msg) == FALSE {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            }
-            EnableWindow(parent, TRUE);
-            SetForegroundWindow(parent);
-            st.outcome.take()
-        }
-    }
-
-    /// 用合成时钟图离屏渲染学习弹窗，输出 smoke_learn.png。
-    pub fn smoke_render() -> bool {
-        let w = 170i32;
-        let h = 38i32;
-        let shot = crate::synth::render_clock("20:58:31", w, h);
-        let shot_mem = match MemBitmap::from_bgra(&shot, w, h) {
-            Some(m) => m,
-            None => return false,
-        };
-        let f = 1.0f32;
-        let fonts = LearnFonts::new(f);
-        let tpl = ClockTemplates::new();
-        let st = LearnState {
-            hwnd: ptr::null_mut(), f,
-            shot, shot_w: w, shot_h: h, shot_mem, tpl,
-            edit: ptr::null_mut(), btn_ok: ptr::null_mut(), btn_cancel: ptr::null_mut(),
-            result_text: "当前已学 0/10 个数字。一次只能记录图里出现的数字；等几秒秒位变化后再学一次，把 0-9 学全会更稳。".to_string(),
-            result_error: false, learned: false, message: String::new(), outcome: None,
-            fonts,
-        };
-        let mut ok = false;
-        if let Some(cv) = MemoryCanvas::new(CLIENT_W, CLIENT_H) {
-            st.paint(cv.dc(), CLIENT_W, CLIENT_H);
-            // 离屏示意图补画输入框与两个按钮（真实运行时由原生控件绘制）
-            unsafe {
-                let bg = CreateSolidBrush(rgb(255, 255, 255));
-                let er = st.rect(268, 208, 130, 28);
-                FillRect(cv.dc(), &er, bg);
-                let br = CreateSolidBrush(rgb(172, 172, 172));
-                FrameRect(cv.dc(), &er, br);
-                DeleteObject(br);
-                for (id, rect) in [(1usize, st.rect(310, 320, 116, 36)), (2usize, st.rect(436, 320, 88, 36))] {
-                    let _ = id;
-                    let fill = CreateSolidBrush(rgb(240, 240, 240));
-                    FillRect(cv.dc(), &rect, fill);
-                    DeleteObject(fill);
-                    let border = CreateSolidBrush(rgb(173, 173, 173));
-                    FrameRect(cv.dc(), &rect, border);
-                    DeleteObject(border);
-                }
-                DeleteObject(bg);
-                let ok_rect = st.rect(310, 320, 116, 36);
-                draw(cv.dc(), st.fonts.btn, "校验并学习", &ok_rect, rgb(28, 34, 44), DT_CENTER);
-                let cancel_rect = st.rect(436, 320, 88, 36);
-                draw(cv.dc(), st.fonts.btn, "取消", &cancel_rect, rgb(28, 34, 44), DT_CENTER);
-            }
-            let (cw, ch) = cv.size();
-            if let Some(png) = png::encode_bgra(cw, ch, cv.bgra()) {
-                let exe_dir = std::env::current_exe()
-                    .ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                    .unwrap_or_else(|| PathBuf::from("."));
-                ok = fs::write(exe_dir.join("smoke_learn.png"), png).is_ok();
-            }
-        }
-        ok
     }
 }

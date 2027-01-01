@@ -17,6 +17,10 @@ if not exist "%CARGO_HOME%\bin\cargo.exe" (
   exit /b 1
 )
 
+echo [*] Checking embedded assets (onnxruntime.dll + PP-OCR models)...
+"%PY%" "tools\fetch_assets.py"
+if errorlevel 1 ( echo [ERROR] assets check failed & exit /b 1 )
+
 echo [*] Generating icon.ico...
 "%PY%" "tools\make_icon.py"
 if errorlevel 1 ( echo [ERROR] icon generation failed & exit /b 1 )
@@ -31,7 +35,7 @@ cargo build --release
 if errorlevel 1 ( echo [ERROR] cargo build failed & exit /b 1 )
 
 echo [*] Installing Chinese-named exe...
-set "PKG=攻防自动排队-获取游戏时间自定义时间版-Rust-v1.0.2"
+set "PKG=攻防自动排队-获取游戏时间自定义时间版-Rust-v1.1.0"
 set "EXE=攻防自动排队-获取游戏时间自定义时间版-Rust.exe"
 if not exist "%PKG%" mkdir "%PKG%"
 if exist "%PKG%\GfQueueHelper.ini" del /Q "%PKG%\GfQueueHelper.ini"

@@ -1,12 +1,12 @@
 //! 时钟偏差估计：检测显示秒的翻转，取多次翻转的中点估计“游戏时钟 − 本机时钟”。
-//! 与 C# 版 Calibration.cs 逐项对应。
+//! 时钟读数由内嵌 PP-OCR 逐帧识别（无需数字模板）。
 
 use std::thread;
 use std::time::Duration;
 
-use crate::clock_ocr::{self, ClockTemplates};
 use crate::config::Region;
 use crate::hrclock;
+use crate::ocr;
 use crate::screen::ScreenCapture;
 
 #[derive(Clone, Copy, Debug)]
@@ -59,9 +59,10 @@ pub fn estimate_offset(samples: &[FlipSample]) -> Result<(f64, i32), String> {
     Ok((offs[offs.len() / 2], flips))
 }
 
-/// 后台采样：对时钟区域连续截屏识别，喂给 estimate_offset。
+/// 后台采样：对时钟区域连续截屏并用 OCR 识别，喂给 estimate_offset。
 /// 返回 (偏差秒, 翻转次数)；失败返回面向用户的原因。
-pub fn run_calibration(rect: Region, tpl: &ClockTemplates, duration_ms: u32) -> Result<(f64, i32), String> {
+pub fn run_calibration(rect: Region, duration_ms: u32) -> Result<(f64, i32), String> {
+    ocr::ensure_ready().map_err(|e| format!("OCR 引擎加载失败：{}", e))?;
     let cap = ScreenCapture::new(rect.w, rect.h).ok_or_else(|| "采样期间无法截屏：无法创建截图缓冲".to_string())?;
     let mut samples: Vec<FlipSample> = Vec::new();
     let end = hrclock::local_sec_of_day() + duration_ms as f64 / 1000.0;
@@ -72,17 +73,20 @@ pub fn run_calibration(rect: Region, tpl: &ClockTemplates, duration_ms: u32) -> 
     while hrclock::local_sec_of_day() < end {
         let t0 = hrclock::local_sec_of_day();
         if cap.grab(rect.x, rect.y) {
-            let r = clock_ocr::decode(cap.bgra(), rect.w, rect.h, tpl);
+            let r = ocr::recognize_clock(cap.bgra(), rect.w, rect.h);
             let t1 = hrclock::local_sec_of_day();
             total += 1;
-            if r.ok {
-                samples.push(FlipSample {
-                    local_sec: (t0 + t1) * 0.5,
-                    game_sec: r.sec_of_day,
-                });
-            } else {
-                fail += 1;
-                last_err = r.error;
+            match r {
+                Ok(rd) => {
+                    samples.push(FlipSample {
+                        local_sec: (t0 + t1) * 0.5,
+                        game_sec: rd.sec_of_day,
+                    });
+                }
+                Err(e) => {
+                    fail += 1;
+                    last_err = e;
+                }
             }
         } else {
             fail += 1;
