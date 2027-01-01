@@ -77,6 +77,8 @@ build.cmd
 
 > 若使用 GNU 工具链且项目路径含中文，请将 `CARGO_TARGET_DIR` 设为纯 ASCII 目录：`dlltool.exe` 无法正确处理中文路径。
 
+`build.cmd` 默认使用系统 PATH 中的 `cargo`、`windres` 与 `python`；也可设置环境变量 `DEPEND` 指向自定义工具链根目录（内含 `rustup\`、`cargo\`、`tools\msys2-binutils\`），脚本会自动配置 `RUSTUP_HOME`、`CARGO_HOME`、`CARGO_TARGET_DIR` 与 `PATH`。
+
 ## 自检
 
 | 命令 | 用途 |
